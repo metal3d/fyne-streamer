@@ -246,12 +246,7 @@ func (v *Viewer) Play() error {
 	// second Play work.
 	v.startPump()
 
-	v.mu.Lock()
-	callback := v.onStartPlaying
-	v.mu.Unlock()
-	if callback != nil {
-		callback()
-	}
+	v.notifyStartPlaying()
 
 	return nil
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"log"
 	"net/http"
 
 	"fyne.io/fyne/v2"
@@ -44,6 +43,7 @@ func newVideoListElement() *videoListElement {
 	v.Image.FillMode = canvas.ImageFillContain
 	v.Image.ScaleMode = canvas.ImageScaleFastest
 	v.Image.SetMinSize(fyne.NewSize(90, 75))
+
 	return v
 }
 
@@ -62,9 +62,9 @@ func (v *videoListElement) SetVideoInfo(video *peerTubeVideo) {
 	v.Image.Image = video.Thumbnail
 }
 
-func getPeerTubeList(videoWidget *video.Player, w fyne.Window) *widget.List {
-	// get some videos from Blender PeerTube instance
-	videos := getPeerTubeVideos()
+// newPeerTubeList builds the list widget from the videos that were downloaded.
+// Creating widgets is a Fyne operation: call it on the main goroutine.
+func newPeerTubeList(videos map[string]peerTubeVideo, videoWidget *video.Player, w fyne.Window) *widget.List {
 	videotitles := func() []string {
 		titles := make([]string, len(videos))
 		i := 0
@@ -72,6 +72,7 @@ func getPeerTubeList(videoWidget *video.Player, w fyne.Window) *widget.List {
 			titles[i] = k
 			i++
 		}
+
 		return titles
 	}()
 
@@ -85,66 +86,95 @@ func getPeerTubeList(videoWidget *video.Player, w fyne.Window) *widget.List {
 		e.SetVideoInfo(&video)
 	})
 	list.OnSelected = func(id widget.ListItemID) {
-		videoWidget.Pause()
 		u, err := storage.ParseURI(videos[videotitles[id]].VideoURL)
 		if err != nil {
 			dialog.ShowError(err, w)
+
 			return
 		}
 		w.SetTitle(videotitles[id])
-		videoWidget.Open(u)
-		videoWidget.Play()
+
+		// Opening and starting a stream waits for the pipeline: keep it off the
+		// UI thread. Open replaces the previous stream on its own.
+		go func() {
+			if err := videoWidget.Open(u); err != nil {
+				fyne.Do(func() {
+					dialog.ShowError(err, w)
+				})
+
+				return
+			}
+			_ = videoWidget.Play()
+		}()
 	}
 
 	return list
 }
 
-func getPeerTubeVideos() map[string]peerTubeVideo {
+func getPeerTubeVideos() (map[string]peerTubeVideo, error) {
 	resp, err := http.Get(peerTubeURL + "/api/v1/video-channels/blender_open_movies/videos?count=100&sort=publishedAt")
 	if err != nil {
-		log.Fatal(err)
+		return nil, fmt.Errorf("cannot reach PeerTube: %w", err)
 	}
 	defer resp.Body.Close()
+
 	videos := struct {
 		Data []peerTubeVideo `json:"data"`
 	}{}
-	err = json.NewDecoder(resp.Body).Decode(&videos)
-	if err != nil {
-		log.Fatal(err)
+	if err := json.NewDecoder(resp.Body).Decode(&videos); err != nil {
+		return nil, fmt.Errorf("cannot read the PeerTube answer: %w", err)
 	}
+
 	videoMap := make(map[string]peerTubeVideo)
 	for _, video := range videos.Data {
-		video.VideoURL = getVideoUrl(video.Id)
-		resp, err := http.Get(peerTubeURL + video.ThumbnailPath)
-		if err == nil {
-			defer resp.Body.Close()
-			video.Thumbnail, _, err = image.Decode(resp.Body)
-			if err != nil {
-				fyne.LogError("Failed to decode thumbnail", err)
-			}
+		video.VideoURL, err = getVideoURL(video.Id)
+		if err != nil {
+			return nil, err
 		}
+		video.Thumbnail = getThumbnail(video.ThumbnailPath)
 		videoMap[video.Name] = video
 	}
-	return videoMap
+
+	return videoMap, nil
 }
 
-func getVideoUrl(id uint) string {
-	resp, err := http.Get(fmt.Sprintf("%s/api/v1/videos/%d", peerTubeURL, id))
+// getThumbnail downloads a thumbnail. A missing thumbnail is not an error: the
+// entry is still readable without its image.
+func getThumbnail(path string) image.Image {
+	resp, err := http.Get(peerTubeURL + path)
 	if err != nil {
-		log.Fatal(err)
+		return nil
 	}
 	defer resp.Body.Close()
+
+	thumbnail, _, err := image.Decode(resp.Body)
+	if err != nil {
+		fyne.LogError("failed to decode a thumbnail", err)
+
+		return nil
+	}
+
+	return thumbnail
+}
+
+func getVideoURL(id uint) (string, error) {
+	resp, err := http.Get(fmt.Sprintf("%s/api/v1/videos/%d", peerTubeURL, id))
+	if err != nil {
+		return "", fmt.Errorf("cannot get the video URL: %w", err)
+	}
+	defer resp.Body.Close()
+
 	video := struct {
 		Files []struct {
-			FileUrl string `json:"fileUrl"`
+			FileURL string `json:"fileUrl"`
 		} `json:"files"`
 	}{}
-	err = json.NewDecoder(resp.Body).Decode(&video)
-	if err != nil {
-		log.Fatal(err)
+	if err := json.NewDecoder(resp.Body).Decode(&video); err != nil {
+		return "", fmt.Errorf("cannot read the video description: %w", err)
 	}
-	if len(video.Files) > 0 {
-		return video.Files[0].FileUrl
+	if len(video.Files) == 0 {
+		return "", fmt.Errorf("no file for the video %d", id)
 	}
-	return ""
+
+	return video.Files[0].FileURL, nil
 }

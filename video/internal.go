@@ -92,7 +92,9 @@ func (v *Viewer) reset() {
 		pipeline.Close()
 	}
 
-	v.frame.Image = nil
+	runOnUI(func() {
+		v.frame.Image = nil
+	})
 }
 
 // waitFor waits for a goroutine to stop. The channel is nil when it was never
@@ -394,8 +396,8 @@ func (v *Viewer) displayFrame(frame []byte) bool {
 	bounds := img.Bounds()
 	first := v.setVideoSize(bounds.Dx(), bounds.Dy())
 
-	// The canvas belongs to the UI: a Fyne widget is updated on the main
-	// goroutine, never from the one pulling the samples.
+	// The pump also appends the frames to the canvas, which is a UI change: it
+	// is dispatched on the main goroutine like every other one.
 	runOnUI(func() {
 		v.frame.Image = img
 		v.frame.Refresh()
@@ -447,17 +449,24 @@ func (v *Viewer) setVideoSize(width, height int) bool {
 	return changed
 }
 
+// The callbacks below run on the Fyne main goroutine: a user updating the title
+// of the window, or a label, does not have to wrap the code in fyne.Do. They are
+// called from the goroutines that read the bus or pull the frames, which is why
+// they are dispatched rather than called in place.
+
 func (v *Viewer) notifyNewFrame(position time.Duration) {
 	v.mu.Lock()
 	observer, callback := v.frameObserver, v.onNewFrame
 	v.mu.Unlock()
 
-	if observer != nil {
-		observer(position)
-	}
-	if callback != nil {
-		callback(position)
-	}
+	runOnUI(func() {
+		if observer != nil {
+			observer(position)
+		}
+		if callback != nil {
+			callback(position)
+		}
+	})
 }
 
 func (v *Viewer) notifyPreRoll() {
@@ -466,7 +475,7 @@ func (v *Viewer) notifyPreRoll() {
 	v.mu.Unlock()
 
 	if callback != nil {
-		callback()
+		runOnUI(callback)
 	}
 }
 
@@ -476,7 +485,7 @@ func (v *Viewer) notifyPaused() {
 	v.mu.Unlock()
 
 	if callback != nil {
-		callback()
+		runOnUI(callback)
 	}
 }
 
@@ -486,7 +495,7 @@ func (v *Viewer) notifyEOS() {
 	v.mu.Unlock()
 
 	if callback != nil {
-		callback()
+		runOnUI(callback)
 	}
 }
 
@@ -496,7 +505,19 @@ func (v *Viewer) notifyTitle(title string) {
 	v.mu.Unlock()
 
 	if callback != nil {
-		callback(title)
+		runOnUI(func() {
+			callback(title)
+		})
+	}
+}
+
+func (v *Viewer) notifyStartPlaying() {
+	v.mu.Lock()
+	callback := v.onStartPlaying
+	v.mu.Unlock()
+
+	if callback != nil {
+		runOnUI(callback)
 	}
 }
 

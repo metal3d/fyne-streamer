@@ -21,7 +21,8 @@ func main() {
 	videoWidget := video.NewPlayer()
 
 	// if the widget is able to get the title from metadata,
-	// it's nice to set it as the window title.
+	// it's nice to set it as the window title. The callback runs on the Fyne
+	// main goroutine, so the window can be updated directly.
 	videoWidget.SetOnTitle(func(title string) {
 		w.SetTitle(title)
 	})
@@ -30,14 +31,27 @@ func main() {
 	selectFileButton := widget.NewButton("Select file", func() {
 		opendialog := dialog.NewFileOpen(func(file fyne.URIReadCloser, err error) {
 			if err != nil {
+				dialog.ShowError(err, w)
+
 				return
 			}
 			if file == nil {
 				return
 			}
 			w.SetTitle(file.URI().Name())
-			videoWidget.Open(file.URI())
-			videoWidget.Play()
+
+			// Opening a stream waits for the pipeline to preroll: keep it off
+			// the UI thread.
+			go func() {
+				if err := videoWidget.Open(file.URI()); err != nil {
+					fyne.Do(func() {
+						dialog.ShowError(err, w)
+					})
+
+					return
+				}
+				_ = videoWidget.Play()
+			}()
 		}, w)
 		opendialog.SetFilter(storage.NewExtensionFileFilter([]string{".mp4", ".mkv", ".avi", ".webm"}))
 		opendialog.Show()
@@ -50,14 +64,21 @@ func main() {
 		u, err := storage.ParseURI(s)
 		if err != nil {
 			dialog.ShowError(err, w)
-			return
-		}
-		if err := videoWidget.Open(u); err != nil {
-			dialog.ShowError(err, w)
+
 			return
 		}
 		w.SetTitle(u.Name())
-		videoWidget.Play()
+
+		go func() {
+			if err := videoWidget.Open(u); err != nil {
+				fyne.Do(func() {
+					dialog.ShowError(err, w)
+				})
+
+				return
+			}
+			_ = videoWidget.Play()
+		}()
 	}
 
 	// title for the list of videos from PeerTube
@@ -68,25 +89,38 @@ func main() {
 	// downloading videos from PeerTube could be slow, so we put it in a go routine
 	// and display a progress bar while it's loading
 	go func() {
-		hsplit := container.NewHSplit(container.NewBorder(
-			title,
-			nil,
-			nil,
-			nil,
-			getPeerTubeList(videoWidget, w),
-		), videoWidget)
-		hsplit.SetOffset(0.3)
+		videos, err := getPeerTubeVideos()
+		if err != nil {
+			fyne.Do(func() {
+				dialog.ShowError(err, w)
+			})
 
-		w.SetContent(container.NewBorder(
-			nil,
-			container.NewVBox(
-				selectFileButton,
-				urlEntry,
-			),
-			nil,
-			nil,
-			hsplit,
-		))
+			return
+		}
+
+		// A Fyne window and its widgets are created and updated on the main
+		// goroutine: the network work is done above, the interface is built here.
+		fyne.Do(func() {
+			hsplit := container.NewHSplit(container.NewBorder(
+				title,
+				nil,
+				nil,
+				nil,
+				newPeerTubeList(videos, videoWidget, w),
+			), videoWidget)
+			hsplit.SetOffset(0.3)
+
+			w.SetContent(container.NewBorder(
+				nil,
+				container.NewVBox(
+					selectFileButton,
+					urlEntry,
+				),
+				nil,
+				nil,
+				hsplit,
+			))
+		})
 	}()
 
 	// progress bar while loading videos from PeerTube
@@ -108,11 +142,18 @@ func main() {
 			return
 		}
 
-		// TODO: why not using go routine fails?
+		// Opening and starting a stream waits for the pipeline to preroll, which
+		// is a blocking call: it must not run on the UI thread. Replacing the
+		// pipeline also stops the previous one.
 		go func() {
-			videoWidget.Pause()
-			videoWidget.Open(u[0])
-			videoWidget.Play()
+			if err := videoWidget.Open(u[0]); err != nil {
+				fyne.Do(func() {
+					dialog.ShowError(err, w)
+				})
+
+				return
+			}
+			_ = videoWidget.Play()
 		}()
 	})
 

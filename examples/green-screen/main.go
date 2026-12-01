@@ -68,13 +68,23 @@ func main() {
 
 	originalVideo := video.NewViewer()
 	uri, _ := storage.ParseURI(jcvd)
-	originalVideo.Open(uri)
+	if err := originalVideo.Open(uri); err != nil {
+		panic(err)
+	}
 
 	playAll := func() {
-		originalVideo.Seek(0)
-		greenScreenRemover.Seek(0)
-		originalVideo.Play()
-		greenScreenRemover.Play()
+		// Seeking and starting a stream wait for the pipeline: keep the UI
+		// responsive by doing it in the background.
+		go func() {
+			_ = originalVideo.Seek(0)
+			_ = greenScreenRemover.Seek(0)
+			if err := originalVideo.Play(); err != nil {
+				fyne.LogError("cannot play the original video", err)
+			}
+			if err := greenScreenRemover.Play(); err != nil {
+				fyne.LogError("cannot play the green screen remover", err)
+			}
+		}()
 	}
 
 	playButton := widget.NewButtonWithIcon("", theme.MediaPlayIcon(), playAll)

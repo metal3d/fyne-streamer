@@ -66,9 +66,15 @@ func main() {
 
 	rippleButton := widget.NewButton("Toggle Ripple", func() {
 		ripple = !ripple
-		if err := apply(); err != nil {
-			dialog.ShowError(err, w)
-		}
+		// Rebuilding the pipeline waits for the new one to reach PLAYING, which
+		// is a blocking call: keep it out of the UI thread.
+		go func() {
+			if err := apply(); err != nil {
+				fyne.Do(func() {
+					dialog.ShowError(err, w)
+				})
+			}
+		}()
 	})
 
 	viewer.SetOnTitle(func(title string) {

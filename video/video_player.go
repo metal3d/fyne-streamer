@@ -50,12 +50,11 @@ func NewPlayer() *Player {
 	v.ExtendBaseWidget(v)
 
 	// The cursor follows the stream. This is internal: a user callback set with
-	// SetOnNewFrame must not replace it.
+	// SetOnNewFrame must not replace it. The callback already runs on the main
+	// goroutine, so the widget can be touched directly.
 	v.frameObserver = func(d time.Duration) {
 		if controls := v.currentControls(); controls != nil {
-			runOnUI(func() {
-				controls.SetCursorAt(d)
-			})
+			controls.SetCursorAt(d)
 		}
 	}
 
@@ -68,9 +67,7 @@ func NewPlayer() *Player {
 		if err != nil {
 			return
 		}
-		runOnUI(func() {
-			controls.SetDuration(duration)
-		})
+		controls.SetDuration(duration)
 	})
 
 	return v
