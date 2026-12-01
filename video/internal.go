@@ -112,28 +112,12 @@ func waitFor(done <-chan struct{}) {
 }
 
 // registerElements finds the elements the widget drives. Only the appsink is
-// mandatory: the others are used when the pipeline provides them.
+// mandatory: the others are looked up when needed, and a pipeline that does not
+// provide them is perfectly valid.
 func (v *Viewer) registerElements() error {
 	pipeline := v.pipelineHandle()
 	if pipeline == nil {
 		return streamer.ErrNoPipeline
-	}
-
-	for _, name := range []string{
-		streamer.InputElementName,
-		streamer.DecodeElementName,
-		streamer.VideoRateElementName,
-		streamer.ImageEncoderElementName,
-		streamer.VideoBalanceElementName,
-		streamer.VolumeElementName,
-	} {
-		element, err := pipeline.GetByName(name)
-		if err != nil {
-			log.Printf("could not find element %q: %v", name, err)
-
-			continue
-		}
-		element.Close()
 	}
 
 	appSink, err := pipeline.GetByName(streamer.AppSinkElementName)
