@@ -228,7 +228,7 @@ func main() {
 ## Development
 
 The GStreamer binding is [gst-purego](https://gitlab.com/metal3d/gst-purego)
-v0.2.1 or later, which is the release that brings the player primitives this
+v0.2.2 or later, which is the release that brings the player primitives this
 widget needs (state, position, duration, seek, properties).
 
 Run the tests and the race detector with:
