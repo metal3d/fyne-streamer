@@ -5,10 +5,18 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	streamer "github.com/metal3d/fyne-streamer"
 )
 
 // Open opens the given location. It can be a file URI, an http or https URL.
 func (v *Viewer) Open(u fyne.URI) error {
+	if u == nil {
+		return streamer.ErrNoURI
+	}
+
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	switch u.Scheme() {
 	case "http", "https":
 		return v.openURL(u)
@@ -49,6 +57,8 @@ func (v *Viewer) Open(u fyne.URI) error {
 //	+-------------+
 //	|   appsink   |
 //	+-------------+
+//
+// opMu must be held: these helpers are the locked part of Open.
 func (v *Viewer) openURL(location fyne.URI) error {
 	pipeline := `
     # the video source is sent to decoder
@@ -79,7 +89,8 @@ func (v *Viewer) openURL(location fyne.URI) error {
 		location.String(),
 		int64(time.Second.Nanoseconds()/int64(v.frameRate())),
 	)
-	return v.SetPipelineFromString(pipeline)
+
+	return v.setPipelineFromString(pipeline)
 }
 
 // Open a video from file. The pipeline has this structure:
@@ -112,9 +123,9 @@ func (v *Viewer) openURL(location fyne.URI) error {
 //
 // The appsink element provides the frames, and the audio is
 // connected to the default audio output of the system.
+//
+// opMu must be held: these helpers are the locked part of Open.
 func (v *Viewer) openFile(location fyne.URI) error {
-	v.reset()
-
 	pipeline := `
     # the video source is sent to decoder
     filesrc name={{ .InputElementName }} location=%[1]q !
@@ -143,5 +154,6 @@ func (v *Viewer) openFile(location fyne.URI) error {
 		location.Path(),
 		int64(time.Second.Nanoseconds()/int64(v.frameRate())),
 	)
-	return v.SetPipelineFromString(pipeline)
+
+	return v.setPipelineFromString(pipeline)
 }

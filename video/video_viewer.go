@@ -2,8 +2,10 @@ package video
 
 import (
 	"fmt"
+	"image"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -26,11 +28,21 @@ var _ utils.MediaSeeker = (*Viewer)(nil)
 // The frames are pulled from the GStreamer appsink by a goroutine, decoded and
 // pushed to the canvas. The widget never blocks the UI thread on GStreamer: the
 // bus is read in its own goroutine too.
+//
+// A method that drives the pipeline can be called from a goroutine: the calls
+// are serialized, so a widget can open a stream in the background while the UI
+// reads the volume.
 type Viewer struct {
 	widget.BaseWidget
 
-	// mu guards the pipeline and everything the pump goroutine shares with the
-	// UI: a widget method can be called while a frame is being displayed.
+	// opMu serializes the public operations that use the pipeline, so that
+	// Open (which releases it) cannot free it while Play or SetVolume is using
+	// it. The pump and the bus watcher do not take it: they work on the
+	// pipeline they were started with, and reset waits for them before it
+	// releases the reference.
+	opMu sync.Mutex
+
+	// mu guards the pipeline and the state the pump shares with the UI.
 	mu             sync.Mutex
 	pipeline       *gst.Element
 	appSink        *gst.Element
@@ -45,6 +57,7 @@ type Viewer struct {
 	onPaused       func()
 	onStartPlaying func()
 	onTitle        func(string)
+	onError        func(error)
 	// frameObserver is the widget's own frame callback, kept apart from
 	// onNewFrame: a Player must keep its cursor in sync even when the user sets
 	// a callback of their own.
@@ -52,6 +65,15 @@ type Viewer struct {
 	width         int
 	height        int
 	duration      time.Duration
+	// playing is maintained by setState: a UI refresh reads it instead of
+	// asking GStreamer, which would take opMu on the rendering path.
+	playing bool
+
+	// pendingFrame is the last frame the pump decoded. At most one update is
+	// queued on the UI: a slow rendering session drops frames instead of
+	// stacking images in memory.
+	pendingFrame atomic.Pointer[image.Image]
+	frameQueued  atomic.Bool
 
 	rate         int
 	imageQuality int
@@ -80,9 +102,17 @@ func NewViewer() *Viewer {
 	return v
 }
 
-// Clear releases the pipeline and every element it holds. The viewer is empty
-// afterwards: open another stream or set a new pipeline to use it again.
+// Clear releases the pipeline and every element it holds. The frame pump and
+// the bus watcher are stopped and awaited, so no goroutine keeps the stream
+// alive after it returns.
+//
+// Call it when the widget leaves the window: a pipeline that is never released
+// keeps a file descriptor or a camera open. The viewer is empty afterwards:
+// open another stream or set a new pipeline to use it again.
 func (v *Viewer) Clear() error {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	if v.pipelineHandle() == nil {
 		return streamer.ErrNoPipeline
 	}
@@ -100,6 +130,9 @@ func (v *Viewer) CreateRenderer() fyne.WidgetRenderer {
 
 // CurrentPosition returns the current position of the stream in time.
 func (v *Viewer) CurrentPosition() (time.Duration, error) {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	pipeline := v.pipelineHandle()
 	if pipeline == nil {
 		return 0, streamer.ErrNoPipeline
@@ -114,6 +147,9 @@ func (v *Viewer) CurrentPosition() (time.Duration, error) {
 
 // Duration returns the duration of the stream if possible.
 func (v *Viewer) Duration() (time.Duration, error) {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	pipeline := v.pipelineHandle()
 	if pipeline == nil {
 		return 0, streamer.ErrNoPipeline
@@ -156,21 +192,33 @@ func (v *Viewer) Frame() *canvas.Image {
 
 // GetBrightness returns the brightness of the video.
 func (v *Viewer) GetBrightness() float64 {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	return v.getBalanceProperty("brightness")
 }
 
 // GetContrast returns the contrast of the video.
 func (v *Viewer) GetContrast() float64 {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	return v.getBalanceProperty("contrast")
 }
 
 // GetHue returns the hue of the video.
 func (v *Viewer) GetHue() float64 {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	return v.getBalanceProperty("hue")
 }
 
 // GetSaturation returns the saturation of the video.
 func (v *Viewer) GetSaturation() float64 {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	return v.getBalanceProperty("saturation")
 }
 
@@ -181,6 +229,14 @@ func (v *Viewer) GetVideoBalance() (float64, float64, float64, float64) {
 
 // IsMuted returns true if the audio is muted.
 func (v *Viewer) IsMuted() bool {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	return v.isMuted()
+}
+
+// isMuted reads the mute property; opMu must be held.
+func (v *Viewer) isMuted() bool {
 	element, err := v.element(streamer.VolumeElementName)
 	if err != nil {
 		fyne.LogError("failed to find the volume element", err)
@@ -200,18 +256,21 @@ func (v *Viewer) IsMuted() bool {
 }
 
 // IsPlaying returns true if the pipeline is in the playing state.
+//
+// The state is the one the widget applied: reading it from GStreamer on every
+// refresh would take the operation lock on the rendering path.
 func (v *Viewer) IsPlaying() bool {
-	pipeline := v.pipelineHandle()
-	if pipeline == nil {
-		return false
-	}
-	state, _, err := pipeline.GetState(0)
+	v.mu.Lock()
+	defer v.mu.Unlock()
 
-	return err == nil && state == gst.StatePlaying
+	return v.playing
 }
 
 // Mute the audio.
 func (v *Viewer) Mute() {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBoolProperty(streamer.VolumeElementName, "mute", true)
 }
 
@@ -223,29 +282,42 @@ func (v *Viewer) OnStartPlaying(f func()) {
 
 // Pause the stream if the pipeline is not nil.
 func (v *Viewer) Pause() error {
-	if err := v.setState(gst.StatePaused); err != nil {
+	v.opMu.Lock()
+	err := v.setState(gst.StatePaused)
+	v.opMu.Unlock()
+
+	if err != nil {
 		return err
 	}
+	// The callback runs on the Fyne goroutine: it must not be called with opMu
+	// held, or a callback that calls Play would deadlock.
 	v.notifyPaused()
 
 	return nil
 }
 
 // Pipeline returns the gstreamer pipeline.
+//
+// The element belongs to the widget: do not release it, and do not use it while
+// another stream is opened or cleared from another goroutine.
 func (v *Viewer) Pipeline() *gst.Element {
 	return v.pipelineHandle()
 }
 
 // Play the stream if the pipeline is not nil.
 func (v *Viewer) Play() error {
-	if err := v.setState(gst.StatePlaying); err != nil {
+	v.opMu.Lock()
+	err := v.setState(gst.StatePlaying)
+	if err == nil {
+		// The pump exits at the end of the stream: restarting it is what makes
+		// a second Play work.
+		v.startPump()
+	}
+	v.opMu.Unlock()
+
+	if err != nil {
 		return err
 	}
-
-	// The pump exits at the end of the stream: restarting it is what makes a
-	// second Play work.
-	v.startPump()
-
 	v.notifyStartPlaying()
 
 	return nil
@@ -254,6 +326,9 @@ func (v *Viewer) Play() error {
 // Seek the position to "pos" Nanoseconds. Set the playing stream to this time position.
 // If the element or the pipeline cannot be seekable, the operation is cancelled.
 func (v *Viewer) Seek(pos time.Duration) error {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	pipeline := v.pipelineHandle()
 	if pipeline == nil {
 		return streamer.ErrNoPipeline
@@ -277,6 +352,9 @@ func (v *Viewer) SetBrightness(brightness float64) {
 	if brightness < -1 || brightness > 1 {
 		return
 	}
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBalanceProperty("brightness", brightness)
 }
 
@@ -285,6 +363,9 @@ func (v *Viewer) SetContrast(contrast float64) {
 	if contrast < 0 || contrast > 2 {
 		return
 	}
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBalanceProperty("contrast", contrast)
 }
 
@@ -309,6 +390,9 @@ func (v *Viewer) SetHue(hue float64) {
 	if hue < -1 || hue > 1 {
 		return
 	}
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBalanceProperty("hue", hue)
 }
 
@@ -319,6 +403,9 @@ func (v *Viewer) SetMaxRate(rate int) error {
 	if rate <= 0 {
 		return fmt.Errorf("the rate should be greater than 0, given value %d", rate)
 	}
+
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
 
 	rateElement, err := v.element(streamer.VideoRateElementName)
 	if err != nil {
@@ -357,6 +444,15 @@ func (v *Viewer) SetMinSize(size fyne.Size) {
 func (v *Viewer) SetOnEOS(f func()) {
 	v.mu.Lock()
 	v.onEOS = f
+	v.mu.Unlock()
+}
+
+// SetOnError sets the function that is called when the pipeline reports an
+// error, for example a missing plugin or a file that cannot be read. The error
+// is also logged.
+func (v *Viewer) SetOnError(f func(error)) {
+	v.mu.Lock()
+	v.onError = f
 	v.mu.Unlock()
 }
 
@@ -409,6 +505,9 @@ func (v *Viewer) SetQuality(q int) error {
 		return fmt.Errorf("the quality should be 0 < q < 100, given value %d", q)
 	}
 
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	imageEncoder, err := v.element(streamer.ImageEncoderElementName)
 	if err != nil {
 		return fmt.Errorf("failed to find the image encoder element: %w", err)
@@ -447,6 +546,9 @@ func (v *Viewer) SetSaturation(saturation float64) {
 	if saturation < 0 || saturation > 2 {
 		return
 	}
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBalanceProperty("saturation", saturation)
 }
 
@@ -457,9 +559,30 @@ func (v *Viewer) SetScaleMode(mode canvas.ImageScale) {
 	v.frame.Refresh()
 }
 
-// SetState sets the state of the pipeline to the given state.
+// SetState sets the state of the pipeline to the given state, and starts or
+// stops the frame pump to match it.
 func (v *Viewer) SetState(state gst.State) error {
-	return v.setState(state)
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	if err := v.setState(state); err != nil {
+		return err
+	}
+	v.syncPump(state)
+
+	return nil
+}
+
+// syncPump starts or stops the frame pump for a state that was just applied.
+// SetState is public: without this, a caller could put the pipeline in PLAYING
+// and see a frozen image. opMu must be held.
+func (v *Viewer) syncPump(state gst.State) {
+	switch state {
+	case gst.StatePlaying:
+		v.startPump()
+	case gst.StateNull, gst.StateReady:
+		waitFor(v.haltPump())
+	}
 }
 
 // SetVolume sets the volume of the audio.
@@ -467,33 +590,45 @@ func (v *Viewer) SetVolume(volume float64) {
 	if volume < 0 || volume > 1 {
 		return
 	}
-	v.setFloatProperty(streamer.VolumeElementName, "volume", volume)
+
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	if err := v.setFloatProperty(streamer.VolumeElementName, "volume", volume); err != nil {
+		fyne.LogError("failed to set the volume", err)
+	}
 }
 
 // Stop the stream if the pipeline is not nil. The pipeline is kept, so Play can
 // start it again.
 func (v *Viewer) Stop() error {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	err := v.setState(gst.StateNull)
 	waitFor(v.haltPump())
-	if err != nil {
-		return err
-	}
 
-	return nil
+	return err
 }
 
 // ToggleMute mutes or unmutes the audio.
 func (v *Viewer) ToggleMute() {
-	if v.IsMuted() {
-		v.Unmute()
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	if v.isMuted() {
+		v.setBoolProperty(streamer.VolumeElementName, "mute", false)
 
 		return
 	}
-	v.Mute()
+	v.setBoolProperty(streamer.VolumeElementName, "mute", true)
 }
 
 // Unmute the audio.
 func (v *Viewer) Unmute() {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
 	v.setBoolProperty(streamer.VolumeElementName, "mute", false)
 }
 
@@ -535,7 +670,7 @@ func CreateBaseVideoViewer() *Viewer {
 }
 
 // getBalanceProperty reads a property of the videobalance element. A missing
-// element or property is logged and reported as 0.
+// element or property is logged and reported as 0. opMu must be held.
 func (v *Viewer) getBalanceProperty(name string) float64 {
 	value, err := v.getFloatProperty(streamer.VideoBalanceElementName, name)
 	if err != nil {

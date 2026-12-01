@@ -58,7 +58,7 @@ func (v *Viewer) element(name string) (*gst.Element, error) {
 }
 
 // reset releases the pipeline and everything attached to it. The frame is
-// cleared, and the next pipeline starts from a blank state.
+// cleared, and the next pipeline starts from a blank state. opMu must be held.
 func (v *Viewer) reset() {
 	// The bus belongs to the pipeline: the watcher has to be out of it before
 	// the pipeline is unreffed. The pump, itself, only returns once the pipeline
@@ -71,6 +71,7 @@ func (v *Viewer) reset() {
 	v.pipeline, v.appSink = nil, nil
 	v.width, v.height = 0, 0
 	v.duration = 0
+	v.playing = false
 	v.mu.Unlock()
 
 	if pipeline != nil {
@@ -82,8 +83,14 @@ func (v *Viewer) reset() {
 		}
 	}
 
-	waitFor(pumpDone)
-	waitFor(watchDone)
+	// Releasing the pipeline while a goroutine still reads from it would be a
+	// use after free. If one does not stop, leak the pipeline instead of
+	// crashing: the warning says which one.
+	if !waitFor(pumpDone) || !waitFor(watchDone) {
+		log.Println("warning: a GStreamer goroutine is still running; the pipeline is not released")
+
+		return
+	}
 
 	if appSink != nil {
 		appSink.Close()
@@ -97,17 +104,20 @@ func (v *Viewer) reset() {
 	})
 }
 
-// waitFor waits for a goroutine to stop. The channel is nil when it was never
-// started, and a closed one when it already stopped. The wait is bounded: a
-// widget that hangs forever on a broken pipeline is worse than a leak.
-func waitFor(done <-chan struct{}) {
+// waitFor waits for a goroutine to stop, and reports whether it did. The channel
+// is nil when it was never started. All the goroutines are bounded — PullSample
+// returns when the pipeline leaves PLAYING, the bus read has a timeout, and the
+// state query has one too — so a timeout here means something is wrong, and the
+// caller must not release the memory they still use.
+func waitFor(done <-chan struct{}) bool {
 	if done == nil {
-		return
+		return true
 	}
 	select {
 	case <-done:
-	case <-time.After(stateTimeout):
-		log.Println("warning: a GStreamer goroutine did not stop in time")
+		return true
+	case <-time.After(2 * stateTimeout):
+		return false
 	}
 }
 
@@ -192,7 +202,9 @@ func (v *Viewer) watchBus(bus *gst.Bus, stop <-chan struct{}) {
 func (v *Viewer) handleBusMessage(message *gst.Message) {
 	switch message.Type() {
 	case gst.MessageError:
-		fyne.LogError("the pipeline reported an error", message.ParseError())
+		err := message.ParseError()
+		fyne.LogError("the pipeline reported an error", err)
+		v.notifyError(err)
 	case gst.MessageEOS:
 		v.handleEOS()
 	case gst.MessageTag:
@@ -211,20 +223,22 @@ func (v *Viewer) handleBusMessage(message *gst.Message) {
 // handleEOS pauses the stream on its last frame and rewinds it, so that Play
 // starts over. The pump has already stopped by the time this runs.
 func (v *Viewer) handleEOS() {
-	v.notifyEOS()
-
 	pipeline := v.pipelineHandle()
-	if pipeline == nil {
-		return
+	if pipeline != nil {
+		if err := v.setState(gst.StatePaused); err != nil {
+			log.Printf("failed to pause the pipeline at the end of the stream: %v", err)
+		}
+		// A live stream cannot be rewound: that is not an error, the next Play
+		// just continues where it is.
+		if err := pipeline.SeekSimple(gst.FormatTime, gst.SeekFlagFlush, 0); err != nil {
+			log.Printf("failed to rewind the pipeline: %v", err)
+		}
 	}
-	if err := v.setState(gst.StatePaused); err != nil {
-		log.Printf("failed to pause the pipeline at the end of the stream: %v", err)
-	}
-	// A live stream cannot be rewound: that is not an error, the next Play just
-	// continues where it is.
-	if err := pipeline.SeekSimple(gst.FormatTime, gst.SeekFlagFlush, 0); err != nil {
-		log.Printf("failed to rewind the pipeline: %v", err)
-	}
+
+	// The callback is notified once the pipeline is paused and rewound: a
+	// callback that calls Play (to replay) then starts from the beginning
+	// instead of racing the two operations.
+	v.notifyEOS()
 }
 
 // setState moves the pipeline to the requested state and waits for it, with a
@@ -247,6 +261,10 @@ func (v *Viewer) setState(state gst.State) error {
 	if change == gst.StateChangeFailure {
 		return fmt.Errorf("the pipeline cannot reach the %s state", stateName(state))
 	}
+
+	v.mu.Lock()
+	v.playing = state == gst.StatePlaying
+	v.mu.Unlock()
 
 	return nil
 }
@@ -380,12 +398,21 @@ func (v *Viewer) displayFrame(frame []byte) bool {
 	bounds := img.Bounds()
 	first := v.setVideoSize(bounds.Dx(), bounds.Dy())
 
-	// The pump also appends the frames to the canvas, which is a UI change: it
-	// is dispatched on the main goroutine like every other one.
-	runOnUI(func() {
-		v.frame.Image = img
-		v.frame.Refresh()
-	})
+	// Only one update is queued on the UI at a time, and it displays the latest
+	// frame: a rendering session that cannot keep up drops frames instead of
+	// piling decoded images up in memory.
+	v.pendingFrame.Store(&img)
+	if v.frameQueued.CompareAndSwap(false, true) {
+		runOnUI(func() {
+			pending := v.pendingFrame.Swap(nil)
+			v.frameQueued.Store(false)
+			if pending == nil {
+				return
+			}
+			v.frame.Image = *pending
+			v.frame.Refresh()
+		})
+	}
 
 	if first {
 		v.readDuration()
@@ -491,6 +518,18 @@ func (v *Viewer) notifyTitle(title string) {
 	if callback != nil {
 		runOnUI(func() {
 			callback(title)
+		})
+	}
+}
+
+func (v *Viewer) notifyError(err error) {
+	v.mu.Lock()
+	callback := v.onError
+	v.mu.Unlock()
+
+	if callback != nil {
+		runOnUI(func() {
+			callback(err)
 		})
 	}
 }

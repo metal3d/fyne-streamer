@@ -48,9 +48,9 @@ For example:
 	err := viewer.SetPipelineFromString(pipeline)
 	viewer.Play()
 
-The frames are pulled from the appsink by a goroutine and pushed to the canvas on
-the Fyne main goroutine. The callbacks set with SetOnNewFrame, SetOnPreRoll,
-SetOnEOS and SetOnTitle are called from that background goroutine: they must not
-block for long.
+The frames are pulled from the appsink by a goroutine, decoded there, and pushed
+to the canvas on the Fyne main goroutine. The callbacks set with SetOnNewFrame,
+SetOnPreRoll, SetOnEOS, SetOnError and SetOnTitle are called on the Fyne main
+goroutine too: they can update the interface directly, and they must not block.
 */
 package video

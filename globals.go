@@ -53,11 +53,10 @@ var ElementMap = map[string]ElementName{
 type ElementName = string
 
 var (
-	ErrNoPipeline            = fmt.Errorf("no pipeline")
-	ErrPositionUnseekable    = fmt.Errorf("could not get position")
-	ErrSeekUnsupported       = fmt.Errorf("seeking is not supported")
-	ErrSeekFailed            = fmt.Errorf("seek failed")
-	ErrFailedToGetFirstFrame = fmt.Errorf("failed to get the first frame")
-	ErrNoDuration            = fmt.Errorf("couldn't get duration")
-	ErrMissingAppSink        = fmt.Errorf("the pipeline has no appsink")
+	ErrNoPipeline         = fmt.Errorf("no pipeline")
+	ErrNoURI              = fmt.Errorf("no URI given")
+	ErrPositionUnseekable = fmt.Errorf("could not get position")
+	ErrSeekFailed         = fmt.Errorf("seek failed")
+	ErrNoDuration         = fmt.Errorf("couldn't get duration")
+	ErrMissingAppSink     = fmt.Errorf("the pipeline has no appsink")
 )

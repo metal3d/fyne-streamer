@@ -133,6 +133,22 @@ Import `github.com/metal3d/fyne-streamer/video` in your project, and use it!
 
 > The `Open()` method takes a `fyne.URI`. You can, at this time, provide file uri, or http(s) uri. Other locations are planned to be managed, but you can create your own pipeline as explained later.
 
+Call `Clear()` when the widget leaves the window: it releases the pipeline and
+stops the goroutines that read it. A pipeline that is never released keeps a
+file descriptor or a camera open.
+
+Errors reported by GStreamer (a missing plugin, a source that cannot be read)
+are logged, and passed to the callback set with `SetOnError`:
+
+```go
+player.SetOnError(func(err error) {
+	dialog.ShowError(err, win)
+})
+```
+
+The callbacks run on the Fyne main goroutine, so they can update the interface
+directly; they must not block.
+
 For example, a simple video viewer:
 
 ```go

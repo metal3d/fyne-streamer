@@ -15,7 +15,7 @@ import (
 func TestControlVisibility(t *testing.T) {
 	setup(t)
 
-	widget := NewPlayer()
+	widget := newPlayer(t)
 	widget.SetAutoHideTimer(time.Hour)
 	window := test.NewWindow(widget)
 
@@ -51,7 +51,7 @@ func TestControlVisibility(t *testing.T) {
 func TestShowVideoControls(t *testing.T) {
 	setup(t)
 
-	widget := NewPlayer()
+	widget := newPlayer(t)
 	widget.SetAutoHideTimer(time.Hour)
 	window := test.NewWindow(widget)
 

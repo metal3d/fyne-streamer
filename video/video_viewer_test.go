@@ -16,7 +16,7 @@ import (
 
 func TestCreateAViewer(t *testing.T) {
 	setup(t)
-	viewer := NewViewer()
+	viewer := newViewer(t)
 	_ = test.WidgetRenderer(viewer)
 	pipeline := viewer.Pipeline()
 	assert.Nil(t, pipeline)
@@ -24,7 +24,7 @@ func TestCreateAViewer(t *testing.T) {
 
 func TestCheckMandatoryElements(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc ! fakesink`)
@@ -35,7 +35,7 @@ func TestCheckMandatoryElements(t *testing.T) {
 
 func TestCreateVideo(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc name={{.InputElementName}} !
@@ -79,7 +79,7 @@ func TestCreateVideo(t *testing.T) {
 func TestOpeningFile(t *testing.T) {
 	setup(t)
 
-	video := NewViewer()
+	video := newViewer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 
 	var preRollReached atomic.Bool
@@ -126,7 +126,7 @@ func TestOpeningFile(t *testing.T) {
 func TestReplayAfterEOS(t *testing.T) {
 	setup(t)
 
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	assert.Nil(t, video.Open(storage.NewFileURI(_testVideoFile)))
 
@@ -163,7 +163,7 @@ func TestReplayAfterEOS(t *testing.T) {
 
 func TestBalance(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc name={{.InputElementName}} !
@@ -198,7 +198,7 @@ func TestBalance(t *testing.T) {
 
 func TestVolumeAndMute(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc name={{.InputElementName}} !
@@ -223,7 +223,7 @@ func TestVolumeAndMute(t *testing.T) {
 
 func TestSetMaxRate(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc name={{.InputElementName}} !
@@ -239,7 +239,7 @@ func TestSetMaxRate(t *testing.T) {
 
 func TestQuality(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.SetPipelineFromString(`
     videotestsrc name={{.InputElementName}} !
@@ -254,7 +254,7 @@ func TestQuality(t *testing.T) {
 
 func TestFullScreenMode(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	win := test.NewWindow(video)
 	win.Resize(fyne.NewSize(320, 240))
 	win.Show()
@@ -280,7 +280,7 @@ func TestFullScreenMode(t *testing.T) {
 
 func TestSeek(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 	_ = test.WidgetRenderer(video)
 	err := video.Open(storage.NewFileURI(_testVideoFile))
 	assert.Nil(t, err)
@@ -323,7 +323,7 @@ func TestSeek(t *testing.T) {
 
 func TestClear(t *testing.T) {
 	setup(t)
-	video := NewViewer()
+	video := newViewer(t)
 
 	assert.ErrorIs(t, video.Clear(), streamer.ErrNoPipeline)
 

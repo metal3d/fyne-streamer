@@ -1,7 +1,6 @@
 package video
 
 import (
-	"context"
 	"sync"
 	"time"
 
@@ -22,9 +21,14 @@ var _ fyne.DoubleTappable = (*Player)(nil)
 // and many others features.
 type Player struct {
 	*Viewer
-	autoHideTimer  time.Duration // time to wait before hiding the controls
-	autoHide       bool
-	cancelAutoHide context.CancelFunc // cancel the autoHide goroutine
+	autoHideTimer time.Duration // time to wait before hiding the controls
+	autoHide      bool
+	// autoHideJob is a single timer reused for every mouse movement: creating a
+	// goroutine and a context per event is a lot of garbage for a hide delay.
+	autoHideJob *time.Timer
+	// autoHideStop ends the goroutine that watches the timer.
+	autoHideStop     chan struct{}
+	autoHideStopOnce sync.Once
 
 	// controlsMu guards controls: the frame callback runs in the pump goroutine
 	// while the renderer creates the widget.
@@ -49,6 +53,11 @@ func NewPlayer() *Player {
 	}
 	v.ExtendBaseWidget(v)
 
+	v.autoHideJob = time.NewTimer(time.Hour)
+	v.autoHideJob.Stop()
+	v.autoHideStop = make(chan struct{})
+	go v.autoHideLoop()
+
 	// The cursor follows the stream. This is internal: a user callback set with
 	// SetOnNewFrame must not replace it. The callback already runs on the main
 	// goroutine, so the widget can be touched directly.
@@ -70,7 +79,44 @@ func NewPlayer() *Player {
 		controls.SetDuration(duration)
 	})
 
+	// The play icon follows the state, and the state changes when Play or Pause
+	// returns: without this, pausing would leave a pause icon on screen until
+	// the next frame, which never comes.
+	refreshControls := func() {
+		if controls := v.currentControls(); controls != nil {
+			controls.Refresh()
+		}
+	}
+	v.SetOnStartPlaying(refreshControls)
+	v.SetOnPaused(refreshControls)
+
 	return v
+}
+
+// autoHideLoop hides the controls each time the auto-hide timer fires. It is a
+// single goroutine per player, stopped by Clear.
+func (v *Player) autoHideLoop() {
+	for {
+		select {
+		case <-v.autoHideStop:
+			return
+		case <-v.autoHideJob.C:
+			if controls := v.currentControls(); controls != nil {
+				runOnUI(controls.Hide)
+			}
+		}
+	}
+}
+
+// Clear releases the stream and stops the timer goroutine. It is safe to call
+// it more than once.
+func (v *Player) Clear() error {
+	v.autoHideJob.Stop()
+	v.autoHideStopOnce.Do(func() {
+		close(v.autoHideStop)
+	})
+
+	return v.Viewer.Clear()
 }
 
 // CreateRenderer creates a renderer for the video widget.
@@ -111,12 +157,17 @@ func (v *Player) DoubleTapped(ev *fyne.PointEvent) {
 	if v.Pipeline() == nil {
 		return
 	}
-	// pause video or play
-	if v.IsPlaying() {
-		v.Pause()
-	} else {
-		v.Play()
-	}
+
+	// Play and Pause wait for the pipeline to reach its state, which can take a
+	// moment on a network stream: the UI thread must not wait for it.
+	go func() {
+		if v.IsPlaying() {
+			_ = v.Pause()
+
+			return
+		}
+		_ = v.Play()
+	}()
 }
 
 // EnableAutoHide sets the autoHide feature of the video widget.
@@ -130,9 +181,7 @@ func (v *Player) EnableAutoHide(b bool) {
 
 		return
 	}
-	if v.cancelAutoHide != nil {
-		v.cancelAutoHide()
-	}
+	v.autoHideJob.Stop()
 }
 
 // MouseIn shows the controls of the video widget.
@@ -177,35 +226,16 @@ func (v *Player) Tapped(ev *fyne.PointEvent) {
 	v.doAutoHide()
 }
 
-// doAutoHide hides the controls after the autoHideTimer duration.
-// Each call cancels the previous timer and starts a new one.
+// doAutoHide (re)arms the timer that hides the controls. The timer is reused:
+// with Go 1.23 and later, Stop followed by Reset cannot deliver a stale tick.
 func (v *Player) doAutoHide() {
 	if !v.autoHide || v.autoHideTimer <= 0 {
 		return
 	}
-	controls := v.currentControls()
-	if controls == nil {
+	if v.currentControls() == nil {
 		return
 	}
 
-	if v.cancelAutoHide != nil {
-		v.cancelAutoHide()
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	v.cancelAutoHide = cancel
-
-	// Capture the timer before the goroutine starts: reading the field from
-	// there would race with SetAutoHideTimer.
-	timer := v.autoHideTimer
-
-	go func() {
-		select {
-		case <-ctx.Done(): // canceled, so do not hide
-			return
-		case <-time.After(timer):
-			// A widget is not goroutine-safe: the update happens on the Fyne
-			// main goroutine, like any other UI change.
-			runOnUI(controls.Hide)
-		}
-	}()
+	v.autoHideJob.Stop()
+	v.autoHideJob.Reset(v.autoHideTimer)
 }

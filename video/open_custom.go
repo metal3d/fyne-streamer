@@ -36,6 +36,15 @@ import (
 //
 // Note that the appsink element max-lateness property is set to 33333 nanoseconds, which is the equivalent of 30 fps. This argument is modified by the Video element if needed.
 func (v *Viewer) SetPipelineFromString(pipeline string) error {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	return v.setPipelineFromString(pipeline)
+}
+
+// setPipelineFromString is the locked part of SetPipelineFromString: Open
+// builds its own pipeline and must not take opMu again. opMu must be held.
+func (v *Viewer) setPipelineFromString(pipeline string) error {
 	tpl, err := template.New("pipeline").Parse(pipeline)
 	if err != nil {
 		return err
@@ -50,7 +59,7 @@ func (v *Viewer) SetPipelineFromString(pipeline string) error {
 		return err
 	}
 
-	return v.SetPipeline(pipelineObject)
+	return v.setPipeline(pipelineObject)
 }
 
 // SetPipeline creates a pipeline from a gst.Element. As for SetPipelineFromString,
@@ -62,6 +71,14 @@ func (v *Viewer) SetPipelineFromString(pipeline string) error {
 //
 // The previous pipeline, if any, is released.
 func (v *Viewer) SetPipeline(pipeline *gst.Element) error {
+	v.opMu.Lock()
+	defer v.opMu.Unlock()
+
+	return v.setPipeline(pipeline)
+}
+
+// setPipeline is the locked part of SetPipeline. opMu must be held.
+func (v *Viewer) setPipeline(pipeline *gst.Element) error {
 	v.reset()
 
 	v.mu.Lock()

@@ -3,6 +3,7 @@ package main
 import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/dialog"
 	"github.com/metal3d/fyne-streamer/video"
 )
 
@@ -21,11 +22,14 @@ func main() {
 	w := a.NewWindow("Simple video test")
 
 	videoWidget := video.NewViewer()
-	videoWidget.SetPipelineFromString(pipeline)
-	videoWidget.Play()
+	if err := videoWidget.SetPipelineFromString(pipeline); err != nil {
+		dialog.ShowError(err, w)
+	}
+	if err := videoWidget.Play(); err != nil {
+		fyne.LogError("cannot play the test stream", err)
+	}
 
 	w.Resize(fyne.NewSize(640, 480))
 	w.SetContent(videoWidget)
 	w.ShowAndRun()
-
 }

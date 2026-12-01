@@ -116,7 +116,7 @@ func getPeerTubeVideos() (map[string]peerTubeVideo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach PeerTube: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	videos := struct {
 		Data []peerTubeVideo `json:"data"`
@@ -145,7 +145,7 @@ func getThumbnail(path string) image.Image {
 	if err != nil {
 		return nil
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	thumbnail, _, err := image.Decode(resp.Body)
 	if err != nil {
@@ -162,7 +162,7 @@ func getVideoURL(id uint) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot get the video URL: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	video := struct {
 		Files []struct {

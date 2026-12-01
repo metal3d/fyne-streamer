@@ -19,7 +19,7 @@ func init() {
 
 func TestCreatePlayer(t *testing.T) {
 	setup(t)
-	player := NewPlayer()
+	player := newPlayer(t)
 	_ = test.WidgetRenderer(player)
 	pipeline := player.Pipeline()
 	assert.Nil(t, pipeline)
@@ -27,7 +27,7 @@ func TestCreatePlayer(t *testing.T) {
 
 func TestPlayerCursor(t *testing.T) {
 	setup(t)
-	player := NewPlayer()
+	player := newPlayer(t)
 	window := test.NewWindow(player)
 	window.Resize(fyne.NewSize(320, 240))
 	window.Show()

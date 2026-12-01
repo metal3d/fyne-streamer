@@ -14,8 +14,15 @@ import (
 	streamer "github.com/metal3d/fyne-streamer"
 )
 
-// autoHideDuration is the default duration of the auto hide of the controls.
-const autoHideDuration = 2 * time.Second
+const (
+	// seekStep is how far the backward and forward buttons move the stream.
+	seekStep = 2 * time.Second
+
+	// cursorInterval throttles the progress bar and the time label: the video
+	// updates at the stream rate, a cursor refreshed ten times a second is
+	// smooth enough and costs far less.
+	cursorInterval = 100 * time.Millisecond
+)
 
 var _ fyne.Widget = (*VideoControls)(nil)
 var _ fyne.WidgetRenderer = (*videoControlsRenderer)(nil)
@@ -34,7 +41,7 @@ type VideoControls struct {
 func NewVideoControls(viewer *Viewer) *VideoControls {
 	vc := &VideoControls{
 		viewer:   viewer,
-		timeStep: autoHideDuration,
+		timeStep: seekStep,
 	}
 	vc.ExtendBaseWidget(vc)
 	return vc
@@ -57,12 +64,21 @@ func (vc *VideoControls) Refresh() {
 	vc.renderer.Refresh()
 }
 
-// SetCursorAt sets the cursor at the given position.
+// SetCursorAt sets the cursor at the given position. The progress bar is
+// throttled: the stream can send thirty frames per second, the cursor does not
+// need to follow that fast.
 func (vc *VideoControls) SetCursorAt(pos time.Duration) {
-	if vc.renderer == nil {
+	renderer := vc.renderer
+	if renderer == nil {
 		return
 	}
-	vc.renderer.setCursor(pos)
+	if !renderer.lastCursor.IsZero() && time.Since(renderer.lastCursor) < cursorInterval {
+		renderer.currentTime = pos
+
+		return
+	}
+	renderer.lastCursor = time.Now()
+	renderer.setCursor(pos)
 	vc.Refresh()
 }
 
@@ -93,6 +109,12 @@ type videoControlsRenderer struct {
 	// updating is set while the cursor is moved by the widget itself: the
 	// slider callback must not seek the stream when the position comes from it.
 	updating bool
+	// lastCursor throttles the progress bar updates.
+	lastCursor time.Time
+	// lastPlaying remembers the state the play icon shows, so the icon is only
+	// replaced when the state really changes.
+	lastPlaying bool
+	iconSet     bool
 }
 
 // newVideoControlsRenderer creates a new videoControlsRenderer.
@@ -139,8 +161,8 @@ func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 		),
 	)
 
-	// build a semi transparent background based on the theme.BackgroundColor()
-	r, g, b, _ := theme.BackgroundColor().RGBA()
+	// build a semi transparent background based on the theme background colour
+	r, g, b, _ := theme.Color(theme.ColorNameBackground).RGBA()
 	var alpha uint32
 	if fyne.CurrentApp().Settings().ThemeVariant() == theme.VariantDark {
 		alpha = 0xAF
@@ -230,8 +252,6 @@ func (v *videoControlsRenderer) Objects() []fyne.CanvasObject {
 
 // Refresh implements the fyne.WidgetRenderer interface. It refreshes the controls.
 func (v *videoControlsRenderer) Refresh() {
-	v.parent.viewer.Frame().Refresh()
-
 	// convert the time.Duration to a string using TimeFormat
 	currentTime := time.Time{}.Add(v.currentTime).Format(streamer.TimeFormat)
 	totalTime := time.Time{}.Add(v.totalTime).Format(streamer.TimeFormat)
@@ -243,17 +263,29 @@ func (v *videoControlsRenderer) Refresh() {
 		v.cursor.Max = float64(v.totalTime.Milliseconds())
 	}
 	v.setCursor(v.currentTime)
-
-	// The state is known synchronously now that Play and Pause wait for the
-	// pipeline: no need to refresh the icon from a timer.
-	if v.parent.viewer.IsPlaying() {
-		v.playbutton.SetIcon(theme.MediaPauseIcon())
-	} else {
-		v.playbutton.SetIcon(theme.MediaPlayIcon())
-	}
+	v.updatePlayIcon()
 
 	v.controls.Refresh()
 	v.background.Refresh()
+}
+
+// updatePlayIcon shows a pause button while the stream plays, and a play button
+// otherwise. The icon is only replaced when the state changes: setting it on
+// every frame made the button refresh for nothing.
+func (v *videoControlsRenderer) updatePlayIcon() {
+	playing := v.parent.viewer.IsPlaying()
+	if v.iconSet && playing == v.lastPlaying {
+		return
+	}
+	v.iconSet = true
+	v.lastPlaying = playing
+
+	if playing {
+		v.playbutton.SetIcon(theme.MediaPauseIcon())
+
+		return
+	}
+	v.playbutton.SetIcon(theme.MediaPlayIcon())
 }
 
 // setCursor moves the cursor without seeking the stream: the position comes
@@ -294,7 +326,7 @@ func (v *videoControlsRenderer) cratePositionCursor() *widget.Slider {
 
 func (v *videoControlsRenderer) createBackToZeroButton() *widget.Button {
 	backToZeroButton := widget.NewButtonWithIcon("", theme.MediaSkipPreviousIcon(), func() {
-		v.parent.viewer.Seek(0)
+		_ = v.parent.viewer.Seek(0)
 		if v.parent.onTapped == nil {
 			return
 		}
@@ -320,9 +352,11 @@ func (v *videoControlsRenderer) createPlayButton() *widget.Button {
 			return
 		}
 		if v.parent.viewer.IsPlaying() {
-			v.parent.viewer.Pause()
-		} else {
-			v.parent.viewer.Play()
+			if err := v.parent.viewer.Pause(); err != nil {
+				fyne.LogError("failed to pause the video", err)
+			}
+		} else if err := v.parent.viewer.Play(); err != nil {
+			fyne.LogError("failed to play the video", err)
 		}
 		if v.parent.onTapped == nil {
 			return
@@ -335,8 +369,11 @@ func (v *videoControlsRenderer) createPlayButton() *widget.Button {
 
 func (v *videoControlsRenderer) createStepBackwardButton() *widget.Button {
 	stepBackwardButton := widget.NewButtonWithIcon("", theme.MediaFastRewindIcon(), func() {
-		pos, _ := v.parent.viewer.CurrentPosition()
-		v.parent.viewer.Seek(pos - v.parent.timeStep)
+		pos, err := v.parent.viewer.CurrentPosition()
+		if err != nil {
+			return
+		}
+		_ = v.parent.viewer.Seek(pos - v.parent.timeStep)
 		if v.parent.onTapped == nil {
 			return
 		}
@@ -348,8 +385,11 @@ func (v *videoControlsRenderer) createStepBackwardButton() *widget.Button {
 
 func (v *videoControlsRenderer) createStepForwardButton() *widget.Button {
 	stepForwardButton := widget.NewButtonWithIcon("", theme.MediaFastForwardIcon(), func() {
-		pos, _ := v.parent.viewer.CurrentPosition()
-		v.parent.viewer.Seek(pos + v.parent.timeStep)
+		pos, err := v.parent.viewer.CurrentPosition()
+		if err != nil {
+			return
+		}
+		_ = v.parent.viewer.Seek(pos + v.parent.timeStep)
 		if v.parent.onTapped == nil {
 			return
 		}
