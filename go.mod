@@ -5,7 +5,7 @@ go 1.25.0
 require (
 	fyne.io/fyne/v2 v2.8.3
 	github.com/stretchr/testify v1.11.1
-	gitlab.com/metal3d/gst-purego v0.2.0
+	gitlab.com/metal3d/gst-purego v0.2.1
 )
 
 require (

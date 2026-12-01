@@ -13,43 +13,91 @@ For the moment, Fyne-Streamer doesn't provide an Audio widget (but it will soon)
 
 ## Installation
 
-Fyne-Streamer is built on [gst-purego](https://gitlab.com/metal3d/gst-purego), a
-cgo-free binding for GStreamer loaded at run time. **The GStreamer development
-files (`gstreamer-devel`, headers, `.pc` files) are not needed anymore**: only the
-runtime libraries have to be installed, because the binding opens
-`libgstreamer-1.0.so.0` when it is first used.
+Fyne-Streamer talks to GStreamer through
+[gst-purego](https://gitlab.com/metal3d/gst-purego), which opens the libraries at
+run time. **No GStreamer development files are needed**: no headers, no
+`.pc` files, no `gstreamer-devel` package. The runtime has to be installed, and
+the binding reports a missing library through `gst.Available()` instead of
+crashing.
 
-You need:
+What you need:
 
 - Go 1.25 or later;
-- Fyne 2.8 (pulled by `go get`);
+- Fyne 2.8 (pulled by `go get`) and its own build prerequisites;
 - the GStreamer runtime, plus the plugins your pipelines use.
 
-On Fedora:
+Fyne itself still compiles C code for its window backend, so the usual Fyne
+prerequisites apply: a C toolchain and the GL/X11 headers on Linux, the Xcode
+command line tools on macOS, MSYS2 with mingw-w64 on Windows. That is about
+Fyne, not about GStreamer.
+
+### Linux
+
+Only the runtime packages are needed:
 
 ```sh
+# Fedora
 sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good \
                  gstreamer1-plugins-bad-free
-```
 
-On Debian/Ubuntu:
-
-```sh
+# Debian/Ubuntu
 sudo apt install libgstreamer1.0-0 gstreamer1.0-plugins-base \
                  gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
 ```
 
-On Windows, install GStreamer with the official installer and add its `bin`
-directory to the `Path` environment variable. There is no cgo build step
-anymore, so the MingW version constraint that applied to go-gst no longer
-applies.
+The binding looks for `libgstreamer-1.0.so.0`, `libgstapp-1.0.so.0` and
+`libgobject-2.0.so.0`, which the runtime packages provide. The unversioned
+`.so` symlink of the `-devel` package is only a fallback.
 
-> **Note** the binding reports a missing library instead of crashing:
-> `gst.Available()` tells whether GStreamer could be loaded, and a pipeline that
-> names an element no installed plugin provides returns a `MissingPluginError`
-> naming it.
+### macOS
 
-For Mac users, "HomeBrew" is enough (`brew install gstreamer`).
+```sh
+brew install gstreamer
+```
+
+The libraries are found in `/opt/homebrew/lib` (Apple silicon) or
+`/usr/local/lib` (Intel). The official GStreamer `.pkg`, which installs
+`/Library/Frameworks/GStreamer.framework`, is supported too: the binding looks
+there as well.
+
+With a Homebrew prefix of your own — or for a `.app` bundle that ships the
+framework — the loader needs to know where the libraries are:
+
+```sh
+export DYLD_FALLBACK_LIBRARY_PATH=/your/prefix/lib
+```
+
+A bundled application must embed the GStreamer libraries and plugins and sign
+them; the framework installer explains how, and `dylibbundler` automates it.
+
+### Windows
+
+Install the **runtime** MSVC package (64-bit) from the
+[GStreamer download page](https://gstreamer.freedesktop.org/download/), then add
+its `bin` directory to `PATH`:
+
+```
+C:\gstreamer\1.0\msvc_x86_64\bin
+```
+
+The binding looks for `gstreamer-1.0-0.dll`, `gstapp-1.0-0.dll` and
+`gobject-2.0-0.dll`. GStreamer finds its plugins relative to
+`gstreamer-1.0-0.dll` (`..\lib\gstreamer-1.0`), so keep the installation layout:
+if you copy the DLLs somewhere else, set `GST_PLUGIN_PATH` to the plugins
+directory.
+
+> **Note** the old go-gst requirement of a specific MingW version is gone: the
+> GStreamer side is loaded at run time, and the official MSVC build works.
+
+### Plugins
+
+The widgets only need an `appsink` that receives `jpeg` or `png`. The default
+pipelines use `souphttpsrc`, `decodebin`, `videoconvert`, `videoscale`,
+`videorate`, `videobalance`, `jpegenc`, `audioconvert`, `audioresample`,
+`volume` and `autoaudiosink`: that is `base`, `good`, and `libav`/`ugly` for the
+H.264 and MPEG-4 decoders used by most videos. A stream that fails with
+"missing a plug-in" names the element in the GStreamer error: install the
+package that ships it.
 
 Android, iOS...
 
@@ -180,7 +228,7 @@ func main() {
 ## Development
 
 The GStreamer binding is [gst-purego](https://gitlab.com/metal3d/gst-purego)
-v0.2.0 or later, which is the release that brings the player primitives this
+v0.2.1 or later, which is the release that brings the player primitives this
 widget needs (state, position, duration, seek, properties).
 
 Run the tests and the race detector with:
