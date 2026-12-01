@@ -1,6 +1,8 @@
 package video
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,12 +35,34 @@ func TestPlayerCursor(t *testing.T) {
 	err := player.Open(storage.NewFileURI(_testVideoFile))
 	assert.Nil(t, err)
 
-	v := player.controls.renderer.cursor.Value
-	assert.Equal(t, float64(0), v)
+	err = player.Play()
+	assert.Nil(t, err)
 
-	player.Play()
-	time.Sleep(1 * time.Second)
+	// The cursor is written from the frame callback, in the pump goroutine.
+	// Reading it from there keeps the test free of a data race on widget state.
+	seen := make(chan struct{})
+	var once sync.Once
+	var position atomic.Int64
+	player.SetOnNewFrame(func(d time.Duration) {
+		position.Store(int64(d))
+		if d < 50*time.Millisecond {
+			// The first frames of a stream are at (almost) position zero.
+			return
+		}
+		once.Do(func() {
+			assert.Greater(t, player.controls.renderer.cursor.Value, float64(0),
+				"the cursor should have moved")
+			assert.Greater(t, player.controls.renderer.cursor.Max, float64(0),
+				"the duration should have been set")
 
-	v = player.controls.renderer.cursor.Value
-	assert.True(t, v > 0)
+			close(seen)
+		})
+	})
+
+	select {
+	case <-seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no frame was displayed")
+	}
+	assert.Greater(t, position.Load(), int64(0), "the frame position should advance")
 }

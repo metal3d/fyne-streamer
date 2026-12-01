@@ -2,6 +2,7 @@ package video
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -21,11 +22,22 @@ var _ fyne.DoubleTappable = (*Player)(nil)
 // and many others features.
 type Player struct {
 	*Viewer
-	autoHideTimer   time.Duration // time to wait before hiding the controls
-	autoHide        bool
-	cancelAutoHide  context.CancelFunc // cancel the autoHide goroutine
-	autoHideContext context.Context    // context of the autoHide goroutine
-	controls        *VideoControls     // controls of the video widget
+	autoHideTimer  time.Duration // time to wait before hiding the controls
+	autoHide       bool
+	cancelAutoHide context.CancelFunc // cancel the autoHide goroutine
+
+	// controlsMu guards controls: the frame callback runs in the pump goroutine
+	// while the renderer creates the widget.
+	controlsMu sync.Mutex
+	controls   *VideoControls
+}
+
+// currentControls returns the controls, or nil before the first render.
+func (v *Player) currentControls() *VideoControls {
+	v.controlsMu.Lock()
+	defer v.controlsMu.Unlock()
+
+	return v.controls
 }
 
 // NewPlayer returns a new video widget with controls and interaction.
@@ -37,27 +49,29 @@ func NewPlayer() *Player {
 	}
 	v.ExtendBaseWidget(v)
 
-	v.SetOnPreRoll(func() {
-		duration, _ := v.Duration()
-		v.controls.SetDuration(duration)
-	})
+	// The cursor follows the stream. This is internal: a user callback set with
+	// SetOnNewFrame must not replace it.
+	v.frameObserver = func(d time.Duration) {
+		if controls := v.currentControls(); controls != nil {
+			runOnUI(func() {
+				controls.SetCursorAt(d)
+			})
+		}
+	}
 
-	v.SetOnNewFrame(func(d time.Duration) {
-		if v.controls == nil {
+	v.SetOnPreRoll(func() {
+		controls := v.currentControls()
+		if controls == nil {
 			return
 		}
-		v.controls.SetCursorAt(d)
-		v.controls.onTapped = func() {
-			if v.autoHide {
-				v.controls.Show()
-				v.doAutoHide()
-			}
+		duration, err := v.Duration()
+		if err != nil {
+			return
 		}
+		runOnUI(func() {
+			controls.SetDuration(duration)
+		})
 	})
-
-	if v.autoHide {
-		v.doAutoHide()
-	}
 
 	return v
 }
@@ -66,11 +80,29 @@ func NewPlayer() *Player {
 //
 // Implements: fyne.Widget
 func (v *Player) CreateRenderer() fyne.WidgetRenderer {
-	v.controls = NewVideoControls(v.Viewer)
+	controls := NewVideoControls(v.Viewer)
+	controls.onTapped = func() {
+		if !v.autoHide {
+			return
+		}
+		if current := v.currentControls(); current != nil {
+			current.Show()
+		}
+		v.doAutoHide()
+	}
+
+	v.controlsMu.Lock()
+	v.controls = controls
+	v.controlsMu.Unlock()
+
+	// The controls are created after NewPlayer: this is the first moment a
+	// timer can be started for them.
+	v.doAutoHide()
+
 	return widget.NewSimpleRenderer(
 		container.NewStack(
 			v.Frame(),
-			v.controls,
+			controls,
 		),
 	)
 }
@@ -93,10 +125,15 @@ func (v *Player) DoubleTapped(ev *fyne.PointEvent) {
 // EnableAutoHide sets the autoHide feature of the video widget.
 func (v *Player) EnableAutoHide(b bool) {
 	v.autoHide = b
-	v.controls.Show()
+	if controls := v.currentControls(); controls != nil {
+		controls.Show()
+	}
 	if b {
 		v.doAutoHide()
-	} else {
+
+		return
+	}
+	if v.cancelAutoHide != nil {
 		v.cancelAutoHide()
 	}
 }
@@ -110,7 +147,9 @@ func (v *Player) MouseIn(pos *desktop.MouseEvent) {}
 //
 // Implements: desktop.Hoverable
 func (v *Player) MouseMoved(pos *desktop.MouseEvent) {
-	v.controls.Show()
+	if controls := v.currentControls(); controls != nil {
+		controls.Show()
+	}
 	v.doAutoHide()
 }
 
@@ -128,47 +167,48 @@ func (v *Player) SetAutoHideTimer(d time.Duration) {
 //
 // Implements: fyne.Tappable
 func (v *Player) Tapped(ev *fyne.PointEvent) {
-	if v.controls == nil {
+	controls := v.currentControls()
+	if controls == nil || !v.autoHide {
 		return
 	}
-	if !v.autoHide {
-		return
-	}
-	if v.controls.Visible() {
-		v.controls.Hide()
-	} else {
-		v.controls.Show()
-		v.doAutoHide()
-	}
-}
+	if controls.Visible() {
+		controls.Hide()
 
-// createContext creates a cancelable context for the autoHide goroutine.
-// It cancels the previous context if it exists.
-func (v *Player) createContext() {
-	if v.cancelAutoHide != nil {
-		v.cancelAutoHide()
+		return
 	}
-	v.autoHideContext, v.cancelAutoHide = context.WithCancel(
-		context.Background(),
-	)
+	controls.Show()
+	v.doAutoHide()
 }
 
 // doAutoHide hides the controls after the autoHideTimer duration.
-// This function cancels and creates a new cancelable context each time it is called (using Player.createContext).
+// Each call cancels the previous timer and starts a new one.
 func (v *Player) doAutoHide() {
-	if !v.autoHide {
+	if !v.autoHide || v.autoHideTimer <= 0 {
 		return
 	}
-	if v.autoHideTimer <= 0 {
+	controls := v.currentControls()
+	if controls == nil {
 		return
 	}
-	v.createContext()
+
+	if v.cancelAutoHide != nil {
+		v.cancelAutoHide()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	v.cancelAutoHide = cancel
+
+	// Capture the timer before the goroutine starts: reading the field from
+	// there would race with SetAutoHideTimer.
+	timer := v.autoHideTimer
+
 	go func() {
 		select {
-		case <-v.autoHideContext.Done(): // canceled, so do not hide
+		case <-ctx.Done(): // canceled, so do not hide
 			return
-		case <-time.After(v.autoHideTimer):
-			v.controls.Hide()
+		case <-time.After(timer):
+			// A widget is not goroutine-safe: the update happens on the Fyne
+			// main goroutine, like any other UI change.
+			runOnUI(controls.Hide)
 		}
 	}()
 }

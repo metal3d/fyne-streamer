@@ -12,28 +12,38 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v5
       with:
-        go-version: '1.20'
-    - name: Installing Gstreamer 1.0
+        go-version: '1.25'
+
+    # The player primitives are not published yet: go.mod has a temporary
+    # replace directive pointing at this sibling checkout, so the gst-purego
+    # repository has to be pushed before this workflow can pass.
+    - name: Checkout gst-purego
+      run: git clone --depth 1 https://gitlab.com/metal3d/gst-purego.git ../../gst-purego
+
+    # Fyne needs the GL and X11 headers. GStreamer only needs its runtime
+    # libraries and plugins: gst-purego loads them at run time, there is no cgo
+    # compilation of GStreamer anymore.
+    - name: Installing the dependencies
       run: |
         sudo apt-get update && \
         sudo DEBIAN_FRONTEND=noninteractive \
           apt-get install -yq \
           jackd \
-          gcc \
-          git \
-          ca-certificates \
           libgl1-mesa-dev xorg-dev \
-          libunwind-dev \
-          libgstreamer1.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-          libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
-          gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-tools \
-          gstreamer1.0-x gstreamer1.0-alsa gstreamer1.0-gl gstreamer1.0-gtk3 gstreamer1.0-qt5 \
-          gstreamer1.0-pulseaudio
+          libgstreamer1.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+          gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+          gstreamer1.0-tools gstreamer1.0-alsa gstreamer1.0-pulseaudio
+
+    - name: Check formatting
+      run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+    - name: Vet
+      run: go vet ./...
 
     - name: Build
       run: go build -v ./...

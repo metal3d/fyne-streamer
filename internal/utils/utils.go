@@ -2,15 +2,25 @@ package utils
 
 import (
 	"regexp"
+	"sync"
 
 	"fyne.io/fyne/v2"
-	"github.com/go-gst/go-glib/glib"
-	"github.com/go-gst/go-gst/gst"
+	"gitlab.com/metal3d/gst-purego"
 )
 
-var (
-	gstInit = false
-)
+var initOnce sync.Once
+
+// GstreamerInit initializes GStreamer if it is not already initialized.
+//
+// The binding initializes on demand, so this is only useful to fail early: a
+// machine without libgstreamer1 reports it here instead of at the first frame.
+func GstreamerInit() {
+	initOnce.Do(func() {
+		if err := gst.Init(); err != nil {
+			fyne.LogError("failed to initialize GStreamer", err)
+		}
+	})
+}
 
 // GetWindowForElement returns the window that contains the given element.
 func GetWindowForElement(o fyne.CanvasObject) fyne.Window {
@@ -21,80 +31,32 @@ func GetWindowForElement(o fyne.CanvasObject) fyne.Window {
 			return w
 		}
 	}
+
 	return nil
 }
 
-// GstreamerInit initializes gstreamer if it is not already initialized.
-func GstreamerInit() {
-	if !gstInit {
-		initGstreamer()
-		runGlibMainLoop()
-	}
-}
-
-func initGstreamer() {
-	gst.Init(nil)
-	gstInit = true
-}
-
-func runGlibMainLoop() {
-	go glib.NewMainLoop(glib.MainContextDefault(), false).Run()
-}
-
-// MustCreateElement creates a new element with the given name and properties. The properties can be nil.
-func MustCreateElement(elementname string, properties map[string]interface{}) *gst.Element {
-	if properties == nil {
-		element, err := gst.NewElement(elementname)
-		if err != nil {
-			panic(err)
-		}
-		return element
-	} else {
-		element, err := gst.NewElementWithProperties(elementname, properties)
-		if err != nil {
-			panic(err)
-		}
-		return element
-	}
-}
-
-// NewPipelineFromString creates a new pipeline from the given string.
-func NewPipelineFromString(pipeline string) (*gst.Pipeline, error) {
+// NewPipelineFromString creates a pipeline from its description, with the
+// comments removed.
+func NewPipelineFromString(pipeline string) (*gst.Element, error) {
 	GstreamerInit()
-	return gst.NewPipelineFromString(RemoveComments(pipeline))
+
+	return gst.ParseLaunch(RemoveComments(pipeline))
 }
 
-// AddToPipeline is a convenience function to add all elements to the pipeline from a map built with the mustCreateElement function.
-func AddToPipeline(pipeline *gst.Pipeline, elements map[string]*gst.Element) error {
-	err := pipeline.AddMany(getElementsFromMap(elements)...)
-	return err
-}
-
-func getElementsFromMap(elements map[string]*gst.Element) []*gst.Element {
-	all := make([]*gst.Element, len(elements))
-	i := 0
-	for _, element := range elements {
-		all[i] = element
-		i++
-	}
-	return all
-}
-
-// RemoveComments removes all comments from the given string.
+// RemoveComments removes the "#" comments and the indentation of a pipeline
+// description, so that it can be written over several lines.
 func RemoveComments(s string) string {
-	s = removeHashComments(s)
-	s = unindentAndRemoveEmpty(s)
-	return s
+	return unindentAndRemoveEmpty(removeHashComments(s))
 }
+
+// hashComment matches a comment, not a '#' inside a token: a location such as
+// "file:///tmp/take#1.mp4" keeps its fragment.
+var hashComment = regexp.MustCompile(`(?m)(?:^|\s+)#.*$`)
 
 func removeHashComments(s string) string {
-	// remove all #...$ from the string, multiline
-	s = regexp.MustCompile(`(?m)#.*$`).ReplaceAllString(s, "")
-	return s
+	return hashComment.ReplaceAllString(s, "")
 }
 
 func unindentAndRemoveEmpty(s string) string {
-	// unindent and remove empty
-	s = regexp.MustCompile(`(?m)^\s*`).ReplaceAllString(s, "")
-	return s
+	return regexp.MustCompile(`(?m)^\s*`).ReplaceAllString(s, "")
 }

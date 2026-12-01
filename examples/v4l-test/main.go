@@ -7,11 +7,24 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
-	"github.com/go-gst/go-gst/gst"
-	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/metal3d/fyne-streamer/video"
 )
+
+// pipelineTemplate is the camera pipeline. The first two placeholders are filled
+// with the platform source and the optional filter; the names between braces are
+// filled by the widget itself (see ElementMap).
+const pipelineTemplate = `
+    # source element is v4l2src on linux, avfvideosrc on darwin and ksvideosrc on windows
+    %s name=cam !
+    videoconvert name=convert !
+    videoscale !
+    videoflip video-direction=horiz name=direction ! # flip video horizontally
+    %s # <- this is where the ripple effect is added
+    jpegenc name={{ .ImageEncoderElementName }} !
+    appsink name={{ .AppSinkElementName }} sync=true
+    `
 
 func main() {
 	a := app.New()
@@ -29,57 +42,40 @@ func main() {
 		panic("unsupported platform")
 	}
 
-	pipeline := `
-    # source element is v4l2src on linux, avfvideosrc on darwin and ksvideosrc on windows
-    %s name=cam !
-    videoconvert name=convert !
-    videoscale !
-    videoflip video-direction=horiz name=direction ! # flip video horizontally
-    # <- this is where we will add the ripple effect
-    jpegenc name={{ .ImageEncoderElementName }} !
-    appsink name={{ .AppSinkElementName }}
-    `
 	viewer := video.NewViewer()
-	err := viewer.SetPipelineFromString(fmt.Sprintf(pipeline, source))
-	if err != nil {
+	ripple := true
+
+	// A pipeline cannot be edited in place: adding an element means building a
+	// new description. Toggling the effect rebuilds the whole pipeline, which is
+	// what a live source allows.
+	apply := func() error {
+		filter := ""
+		if ripple {
+			filter = "rippletv !"
+		}
+		if err := viewer.SetPipelineFromString(fmt.Sprintf(pipelineTemplate, source, filter)); err != nil {
+			return err
+		}
+
+		return viewer.Play()
+	}
+
+	if err := apply(); err != nil {
 		panic(err)
 	}
-	viewer.Play()
 
 	rippleButton := widget.NewButton("Toggle Ripple", func() {
-		toggleRippleFilter(viewer.Pipeline())
+		ripple = !ripple
+		if err := apply(); err != nil {
+			dialog.ShowError(err, w)
+		}
+	})
+
+	viewer.SetOnTitle(func(title string) {
+		w.SetTitle(title)
 	})
 
 	w.SetContent(container.NewBorder(nil, rippleButton, nil, nil, viewer))
-
 	w.Resize(fyne.NewSize(640, 480))
 	w.ShowAndRun()
-}
-
-// This is a simple example of how to add a filter to a pipeline.
-// We will add a ripple effect to the video stream between the
-// videoflip and jpegenc elements. Or remove it if it is already there.
-func toggleRippleFilter(pipeline *gst.Pipeline) {
-	if pipeline == nil {
-		return
-	}
-	videoflip, _ := pipeline.GetElementByName("direction")
-	encoder, _ := pipeline.GetElementByName(streamer.ImageEncoderElementName)
-	ripple, err := pipeline.GetElementByName("ripples")
-
-	if err != nil || ripple == nil {
-		// create a ripple effect and place it between videoflip and jpegenc
-		ripple, _ := gst.NewElementWithName("rippletv", "ripples")
-		pipeline.Add(ripple)                // add ripple to pipeline
-		videoflip.Unlink(encoder)           // disconnect videoflip from encoder
-		videoflip.Link(ripple)              // connect videoflip to ripple
-		ripple.Link(encoder)                // and ripple to encoder
-		pipeline.SetState(gst.StatePlaying) // let's go
-	} else {
-		// ripple already exists, remove it
-		ripple.SetState(gst.StateNull)      // stop ripple before remove it
-		pipeline.Remove(ripple)             // remove ripple from pipeline
-		videoflip.Link(encoder)             // connect videoscale to encoder
-		pipeline.SetState(gst.StatePlaying) // let's go
-	}
 }

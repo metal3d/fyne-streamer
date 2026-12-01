@@ -9,11 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// The controls follow a tap: a first tap hides them, a second one shows them
+// again. The auto-hide timer is pushed far away so that it cannot change the
+// widget behind the test's back.
 func TestControlVisibility(t *testing.T) {
 	setup(t)
 
 	widget := NewPlayer()
-	widget.SetAutoHideTimer(500 * time.Millisecond) // because 3s is too long for a test
+	widget.SetAutoHideTimer(time.Hour)
 	window := test.NewWindow(widget)
 
 	pipeline := `
@@ -32,24 +35,24 @@ func TestControlVisibility(t *testing.T) {
 	}
 
 	window.Resize(fyne.NewSize(800, 600))
-	window.ShowAndRun()
+	window.Show()
 
-	controls := widget.controls
+	controls := widget.currentControls()
 	assert.NotNil(t, controls, "controls should not be nil")
-
-	// check visibility
 	assert.True(t, controls.Visible())
 
-	// wait for controls to be hidden
-	time.Sleep(1 * time.Second)
+	widget.Tapped(&fyne.PointEvent{Position: fyne.NewPos(0, 0)})
 	assert.False(t, controls.Visible())
+
+	widget.Tapped(&fyne.PointEvent{Position: fyne.NewPos(0, 0)})
+	assert.True(t, controls.Visible())
 }
 
 func TestShowVideoControls(t *testing.T) {
 	setup(t)
 
 	widget := NewPlayer()
-	widget.SetAutoHideTimer(500 * time.Millisecond) // because 3s is too long for a test
+	widget.SetAutoHideTimer(time.Hour)
 	window := test.NewWindow(widget)
 
 	pipeline := `
@@ -69,23 +72,18 @@ func TestShowVideoControls(t *testing.T) {
 	}
 
 	window.Resize(fyne.NewSize(800, 600))
-	window.ShowAndRun()
-	{
-		overlay := window.Canvas().Overlays().Top()
-		assert.Nil(t, overlay)
-	}
+	window.Show()
 
-	controls := widget.controls
+	assert.Nil(t, window.Canvas().Overlays().Top())
 
-	// press the controls.renderer.controls button, it should show the controls
+	controls := widget.currentControls()
+
+	// press the controls button, it should show the video balance dialog
 	controls.renderer.videoControlsButton.Tapped(&fyne.PointEvent{
 		Position: fyne.NewPos(0, 0),
 	})
 
-	{
-		overlay := window.Canvas().Overlays().Top()
-		assert.NotNil(t, overlay)
-		assert.True(t, overlay.Visible())
-	}
-
+	overlay := window.Canvas().Overlays().Top()
+	assert.NotNil(t, overlay)
+	assert.True(t, overlay.Visible())
 }

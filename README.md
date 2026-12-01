@@ -13,31 +13,49 @@ For the moment, Fyne-Streamer doesn't provide an Audio widget (but it will soon)
 
 ## Installation
 
-To install these widgets, you must first have the Gstreamer development files on your workstation. You need to install:
+Fyne-Streamer is built on [gst-purego](https://gitlab.com/metal3d/gst-purego), a
+cgo-free binding for GStreamer loaded at run time. **The GStreamer development
+files (`gstreamer-devel`, headers, `.pc` files) are not needed anymore**: only the
+runtime libraries have to be installed, because the binding opens
+`libgstreamer-1.0.so.0` when it is first used.
 
-- gstreamer-devel
-- gstreamer-app-devel
+You need:
 
-On Windows, you need to download Gstreamer and follow the configuration suggested by the [Go-GST](https://github.com/go-gst/go-gst) package in the [Windows](https://github.com/go-gst/go-gst#windows) section.
+- Go 1.25 or later;
+- Fyne 2.8 (pulled by `go get`);
+- the GStreamer runtime, plus the plugins your pipelines use.
 
-> **Important** On Windows, it seems that the only MingW version that successfuly builds go-gst is <= 11. Also, you **must** add the "bin" directory of "Gstreamer" (mingw version) in the "Path" environment to avoid copying the DLLs to your working directory.
->
-> See our Wike page: https://github.com/metal3d/fyne-streamer/wiki/Installation-on-Windows
+On Fedora:
 
-For Mac users, you should be fine with "HomeBrew".
+```sh
+sudo dnf install gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good \
+                 gstreamer1-plugins-bad-free
+```
 
-Android, iOs...
+On Debian/Ubuntu:
+
+```sh
+sudo apt install libgstreamer1.0-0 gstreamer1.0-plugins-base \
+                 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+```
+
+On Windows, install GStreamer with the official installer and add its `bin`
+directory to the `Path` environment variable. There is no cgo build step
+anymore, so the MingW version constraint that applied to go-gst no longer
+applies.
+
+> **Note** the binding reports a missing library instead of crashing:
+> `gst.Available()` tells whether GStreamer could be loaded, and a pipeline that
+> names an element no installed plugin provides returns a `MissingPluginError`
+> naming it.
+
+For Mac users, "HomeBrew" is enough (`brew install gstreamer`).
+
+Android, iOS...
 
 > **At this time, although Gstreamer is compatible with Android and iOS, we can't provide documentation on how to compile your applications with Fyne-Streamer - but as soon as we have the solution, it will be presented here.**
 >
-> If you're confortable with Android or iOS development, you're welcome to provide us a solution!
-
-And finaly...
-
-> Installing and **compiling Go-Gst could take a while**. The first time you'll compile your application, it may take several minutes to finalize the process.
-> This only happens once, to make Go caching the compilation results.
-> 
-> The next compilations will be very fast. See [This issue](https://github.com/go-gst/go-gst/issues/16)
+> If you're comfortable with Android or iOS development, you're welcome to provide us a solution!
 
 ## Demo
 
@@ -75,10 +93,11 @@ package main
 import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/storage"
 	"github.com/metal3d/fyne-streamer/video"
 )
 
-func main(){
+func main() {
 	a := app.New()
 	win := a.NewWindow("A viewer")
 
@@ -87,7 +106,7 @@ func main(){
 	viewer.Play()
 
 	win.SetContent(viewer)
-	win.Resize(fyne.NewSize(800,600))
+	win.Resize(fyne.NewSize(800, 600))
 	win.ShowAndRun()
 }
 ```
@@ -101,24 +120,25 @@ package main
 import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/storage"
 	"github.com/metal3d/fyne-streamer/video"
 )
 
-func main(){
+func main() {
 	a := app.New()
-	win := a.NewWindow("A viewer")
+	win := a.NewWindow("A player")
 
 	player := video.NewPlayer()
 	player.Open(storage.NewFileURI("/path/to/a/video"))
 	player.Play()
 
 	win.SetContent(player)
-	win.Resize(fyne.NewSize(800,600))
+	win.Resize(fyne.NewSize(800, 600))
 	win.ShowAndRun()
 }
 ```
 
-You can provide your own pipeline. The pipeline string allows comments and names from the `ElementMap` constant. The mandatory element is the `appsink` named with `.AppSinkElementName` that **must** recieve `png` or `jpeg` encoded images.
+You can provide your own pipeline. The pipeline string allows comments and names from the `ElementMap` constant. The mandatory element is the `appsink` named with `.AppSinkElementName` that **must** receive `png` or `jpeg` encoded images.
 
 For example:
 
@@ -157,6 +177,29 @@ func main() {
 
 ![Video Test](./misc/videotest.png)
 
+## Development
+
+The player primitives of `gst-purego` (position, duration, seek, properties) are
+not published yet, so `go.mod` carries a temporary `replace` directive pointing
+to a sibling checkout:
+
+```
+replace gitlab.com/metal3d/gst-purego => ../../gst-purego
+```
+
+Once the version that contains them is tagged (v0.2.0), the `replace` goes away
+and the module requires that version.
+
+Run the tests and the race detector with:
+
+```
+go test ./...
+go test -race ./video/...
+```
+
+The tests need the GStreamer runtime and the base/good/ugly plugins: they play a
+small Ogg file and pull frames from `videotestsrc`. They skip nothing, so a
+machine without GStreamer reports it as a failure, not as a silent pass.
 
 ## Caution
 

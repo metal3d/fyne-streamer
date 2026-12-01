@@ -77,7 +77,7 @@ func (v *Viewer) openURL(location fyne.URI) error {
 	pipeline = fmt.Sprintf(
 		pipeline,
 		location.String(),
-		int64(time.Second.Nanoseconds()/int64(v.rate)),
+		int64(time.Second.Nanoseconds()/int64(v.frameRate())),
 	)
 	return v.SetPipelineFromString(pipeline)
 }
@@ -141,7 +141,7 @@ func (v *Viewer) openFile(location fyne.URI) error {
 	pipeline = fmt.Sprintf(
 		pipeline,
 		location.Path(),
-		int64(time.Second.Nanoseconds()/int64(v.rate)),
+		int64(time.Second.Nanoseconds()/int64(v.frameRate())),
 	)
 	return v.SetPipelineFromString(pipeline)
 }

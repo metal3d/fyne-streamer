@@ -3,7 +3,6 @@ package video
 import (
 	"fmt"
 	"image/color"
-	"log"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -12,7 +11,6 @@ import (
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"github.com/go-gst/go-gst/gst"
 	streamer "github.com/metal3d/fyne-streamer"
 )
 
@@ -61,17 +59,20 @@ func (vc *VideoControls) Refresh() {
 
 // SetCursorAt sets the cursor at the given position.
 func (vc *VideoControls) SetCursorAt(pos time.Duration) {
-	vc.renderer.manualSeeked = false
-	vc.renderer.cursor.SetValue(float64(pos.Milliseconds()))
-	vc.renderer.currentTime = pos
-	vc.renderer.manualSeeked = true
+	if vc.renderer == nil {
+		return
+	}
+	vc.renderer.setCursor(pos)
 	vc.Refresh()
 }
 
 // SetDuration sets the slider max value to the given duration.
 func (vc *VideoControls) SetDuration(d time.Duration) {
-	vc.renderer.cursor.Max = float64(d.Milliseconds())
+	if vc.renderer == nil {
+		return
+	}
 	vc.renderer.totalTime = d
+	vc.renderer.cursor.Max = float64(d.Milliseconds())
 	vc.Refresh()
 }
 
@@ -89,15 +90,16 @@ type videoControlsRenderer struct {
 	cursor              *widget.Slider
 	controls            *fyne.Container
 	background          *canvas.Rectangle
-	isFullScreen        bool
-	manualSeeked        bool
+	// updating is set while the cursor is moved by the widget itself: the
+	// slider callback must not seek the stream when the position comes from it.
+	updating bool
 }
 
 // newVideoControlsRenderer creates a new videoControlsRenderer.
 func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 	renderer := &videoControlsRenderer{
-		parent:       parent,
-		manualSeeked: true,
+		parent:   parent,
+		updating: true,
 	}
 
 	timeText := widget.NewLabel("00:00:00 / 00:00:00")
@@ -113,7 +115,9 @@ func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 	volumeMuteButton := renderer.createVolumeMuteButton()
 
 	videoControlsButton := widget.NewButtonWithIcon("", theme.SettingsIcon(), func() {
-		renderer.showVideoControls().Show()
+		if controlsDialog := renderer.showVideoControls(); controlsDialog != nil {
+			controlsDialog.Show()
+		}
 	})
 	videoControlsButton.Importance = widget.LowImportance
 
@@ -136,7 +140,7 @@ func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 	)
 
 	// build a semi transparent background based on the theme.BackgroundColor()
-	r, b, g, _ := theme.BackgroundColor().RGBA()
+	r, g, b, _ := theme.BackgroundColor().RGBA()
 	var alpha uint32
 	if fyne.CurrentApp().Settings().ThemeVariant() == theme.VariantDark {
 		alpha = 0xAF
@@ -144,7 +148,12 @@ func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 		alpha = 0x9F
 	}
 
-	background := canvas.NewRectangle(color.NRGBA{R: uint8(r), G: uint8(g), B: uint8(b), A: uint8(alpha)})
+	background := canvas.NewRectangle(color.NRGBA{
+		R: uint8(r >> 8),
+		G: uint8(g >> 8),
+		B: uint8(b >> 8),
+		A: uint8(alpha),
+	})
 	background.CornerRadius = theme.InputRadiusSize() * 4
 
 	// register the controls elements
@@ -154,7 +163,6 @@ func newVideoControlsRenderer(parent *VideoControls) *videoControlsRenderer {
 	renderer.timeText = timeText
 	renderer.cursor = cursor
 	renderer.background = background
-	renderer.controls = controls
 	renderer.muteButton = volumeMuteButton
 	renderer.videoControlsButton = videoControlsButton
 
@@ -170,7 +178,6 @@ func (v *videoControlsRenderer) Layout(size fyne.Size) {
 		return
 	}
 	if v.controls == nil {
-		log.Println("v.controls is nil")
 		return
 	}
 	v.parent.viewer.Frame().Resize(size)
@@ -197,17 +204,20 @@ func (v *videoControlsRenderer) Layout(size fyne.Size) {
 
 // MinSize implements the fyne.WidgetRenderer interface. It returns the minimum size of the controls.
 func (v *videoControlsRenderer) MinSize() fyne.Size {
-	var w float32
-	h := v.controls.MinSize().Height + theme.InputRadiusSize()
-	for _, o := range v.Objects() {
-		if o == nil {
+	if v.controls == nil {
+		return fyne.NewSize(0, 0)
+	}
+	var width float32
+	for _, object := range v.Objects() {
+		if object == nil {
 			continue
 		}
-		if o.MinSize().Width > w {
-			w += o.MinSize().Width
+		if objectWidth := object.MinSize().Width; objectWidth > width {
+			width = objectWidth
 		}
 	}
-	return fyne.NewSize(w, h)
+
+	return fyne.NewSize(width, v.controls.MinSize().Height+theme.InputRadiusSize())
 }
 
 // Objects implements the fyne.WidgetRenderer interface. It returns the controls objects.
@@ -220,54 +230,60 @@ func (v *videoControlsRenderer) Objects() []fyne.CanvasObject {
 
 // Refresh implements the fyne.WidgetRenderer interface. It refreshes the controls.
 func (v *videoControlsRenderer) Refresh() {
-	go v.parent.viewer.Frame().Refresh()
+	v.parent.viewer.Frame().Refresh()
+
 	// convert the time.Duration to a string using TimeFormat
 	currentTime := time.Time{}.Add(v.currentTime).Format(streamer.TimeFormat)
 	totalTime := time.Time{}.Add(v.totalTime).Format(streamer.TimeFormat)
 	v.timeText.SetText(fmt.Sprintf("%s / %s", currentTime, totalTime))
-	v.manualSeeked = false
-	v.cursor.Max = float64(v.totalTime.Milliseconds())
-	v.cursor.SetValue(float64(v.currentTime.Milliseconds()))
-	v.manualSeeked = true
 
-	go time.AfterFunc(100*time.Millisecond, func() { // TODO: we need to wait for the state to be updated
-		if v.parent.viewer.IsPlaying() {
-			v.playbutton.SetIcon(theme.MediaPauseIcon())
-		} else {
-			v.playbutton.SetIcon(theme.MediaPlayIcon())
-		}
-	})
+	// The maximum has to be set before the value: a slider clamps its value to
+	// its maximum, and the duration is only known once the stream prerolled.
+	if v.totalTime > 0 {
+		v.cursor.Max = float64(v.totalTime.Milliseconds())
+	}
+	v.setCursor(v.currentTime)
+
+	// The state is known synchronously now that Play and Pause wait for the
+	// pipeline: no need to refresh the icon from a timer.
+	if v.parent.viewer.IsPlaying() {
+		v.playbutton.SetIcon(theme.MediaPauseIcon())
+	} else {
+		v.playbutton.SetIcon(theme.MediaPlayIcon())
+	}
 
 	v.controls.Refresh()
 	v.background.Refresh()
 }
 
+// setCursor moves the cursor without seeking the stream: the position comes
+// from the stream, not from the user.
+func (v *videoControlsRenderer) setCursor(pos time.Duration) {
+	v.updating = false
+	v.cursor.SetValue(float64(pos.Milliseconds()))
+	v.currentTime = pos
+	v.updating = true
+}
+
 func (v *videoControlsRenderer) cratePositionCursor() *widget.Slider {
 	cursor := widget.NewSlider(0, 100)
 	cursor.OnChanged = func(value float64) {
-		if !v.manualSeeked {
+		if !v.updating {
 			return
 		}
-		v.parent.viewer.Seek(time.Duration(value) * time.Millisecond)
-		if v.parent.onTapped == nil {
+		v.currentTime = time.Duration(value) * time.Millisecond
+		if err := v.parent.viewer.Seek(v.currentTime); err != nil {
 			return
 		}
-		v.parent.onTapped()
+		if v.parent.onTapped != nil {
+			v.parent.onTapped()
+		}
 	}
 	cursor.OnChangeEnded = func(value float64) {
-		if !v.manualSeeked {
+		if !v.updating {
 			return
 		}
-		if v.parent.viewer.IsPlaying() {
-			return
-		}
-		im, ret := v.parent.viewer.getCurrentFrame(v.parent.viewer.appSink, true)
-		if ret != gst.FlowOK {
-			log.Println("error getting frame", ret)
-			return
-		}
-		v.parent.viewer.Frame().Image = im
-		v.parent.viewer.Frame().Refresh()
+		v.currentTime = time.Duration(value) * time.Millisecond
 		if v.parent.onTapped != nil {
 			v.parent.onTapped()
 		}
@@ -290,8 +306,9 @@ func (v *videoControlsRenderer) createBackToZeroButton() *widget.Button {
 
 func (v *videoControlsRenderer) createFullScreenButton() *widget.Button {
 	fullscreenButton := widget.NewButtonWithIcon("", theme.ViewFullScreenIcon(), func() {
-		v.isFullScreen = !v.isFullScreen
-		v.parent.viewer.SetFullScreen(v.isFullScreen)
+		// Ask the viewer rather than keeping a second copy of the state: the
+		// fullscreen window can also be closed with ESC.
+		v.parent.viewer.SetFullScreen(v.parent.viewer.fullscreenWindow == nil)
 	})
 	fullscreenButton.Importance = widget.LowImportance
 	return fullscreenButton
@@ -299,7 +316,7 @@ func (v *videoControlsRenderer) createFullScreenButton() *widget.Button {
 
 func (v *videoControlsRenderer) createPlayButton() *widget.Button {
 	playbutton := widget.NewButtonWithIcon("", theme.MediaPlayIcon(), func() {
-		if v.parent.viewer.pipeline == nil {
+		if v.parent.viewer.Pipeline() == nil {
 			return
 		}
 		if v.parent.viewer.IsPlaying() {
@@ -443,6 +460,9 @@ func (v *videoControlsRenderer) showVideoControls() dialog.Dialog {
 
 	// get the current window, managing the fullscreen mode
 	currentWindow := v.parent.viewer.currentWindowFinder()
+	if currentWindow == nil {
+		return nil
+	}
 
 	// create a dialog to display the controls
 	// TODO: the dialog is modal and so a background is displayed, it alters the video view

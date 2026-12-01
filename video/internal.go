@@ -14,234 +14,490 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/metal3d/fyne-streamer/internal/utils"
+	"gitlab.com/metal3d/gst-purego"
 )
 
-// prerollFunc is called when the pipeline is prerolling. This is a callback on the appsink.
-func (v *Viewer) prerollFunc(appSink *app.Sink) gst.FlowReturn {
-	caps, err := appSink.Element.GetPads()
-	if len(caps) == 0 && err != nil {
-		return gst.FlowError
-	}
+const (
+	// stateTimeout is how long a state change may take before it is considered
+	// asynchronous and left alone. A network stream can preroll for longer than
+	// that, and waiting for it in the UI thread is not an option.
+	stateTimeout = 2 * time.Second
 
-	c := caps[0].GetCurrentCaps()
-	ww, err := c.GetStructureAt(0).GetValue("width")
-	if err != nil {
-		log.Printf("Error: %v", err)
-	}
+	// busTimeout bounds a bus read, so the watcher notices that the pipeline was
+	// released instead of blocking on a message that will never come.
+	busTimeout = 100 * time.Millisecond
+)
 
-	hh, err := c.GetStructureAt(0).GetValue("height")
-	if err != nil {
-		log.Printf("Error: %v", err)
-	}
+// pipelineHandle returns the current pipeline, or nil when there is none.
+func (v *Viewer) pipelineHandle() *gst.Element {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 
-	if ww, ok := ww.(int); ok {
-		v.width = ww
-	}
-
-	if hh, ok := hh.(int); ok {
-		v.height = hh
-	}
-
-	// call the callback
-	if v.onPreRoll != nil {
-		v.onPreRoll()
-	}
-	return gst.FlowOK
+	return v.pipeline
 }
 
+// appsinkHandle returns the appsink of the current pipeline, or nil.
+func (v *Viewer) appsinkHandle() *gst.Element {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	return v.appSink
+}
+
+// element returns a named element of the pipeline, with its own reference. The
+// caller must close it.
+func (v *Viewer) element(name string) (*gst.Element, error) {
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
+		return nil, streamer.ErrNoPipeline
+	}
+
+	return pipeline.GetByName(name)
+}
+
+// reset releases the pipeline and everything attached to it. The frame is
+// cleared, and the next pipeline starts from a blank state.
 func (v *Viewer) reset() {
-	if v.pipeline != nil {
-		//BUG: do not use v.SetState(gst.StateNull)
-		if err := v.pipeline.SetState(gst.StateNull); err != nil {
-			fyne.LogError("Failed to set pipeline to null", err)
-		} else {
-			v.pipeline.Clear()
+	// The bus belongs to the pipeline: the watcher has to be out of it before
+	// the pipeline is unreffed. The pump, itself, only returns once the pipeline
+	// leaves PLAYING.
+	watchDone := v.haltWatch()
+	pumpDone := v.haltPump()
+
+	v.mu.Lock()
+	pipeline, appSink := v.pipeline, v.appSink
+	v.pipeline, v.appSink = nil, nil
+	v.width, v.height = 0, 0
+	v.duration = 0
+	v.mu.Unlock()
+
+	if pipeline != nil {
+		// Leaving PLAYING before dropping the reference is what lets the
+		// elements release the device or the file they hold, and what unblocks
+		// a pump waiting for a sample.
+		if err := pipeline.SetState(gst.StateNull); err != nil {
+			fyne.LogError("failed to stop the pipeline", err)
 		}
 	}
+
+	waitFor(pumpDone)
+	waitFor(watchDone)
+
+	if appSink != nil {
+		appSink.Close()
+	}
+	if pipeline != nil {
+		pipeline.Close()
+	}
+
 	v.frame.Image = nil
-	v.duration = 0
 }
 
+// waitFor waits for a goroutine to stop. The channel is nil when it was never
+// started, and a closed one when it already stopped. The wait is bounded: a
+// widget that hangs forever on a broken pipeline is worse than a leak.
+func waitFor(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(stateTimeout):
+		log.Println("warning: a GStreamer goroutine did not stop in time")
+	}
+}
+
+// registerElements finds the elements the widget drives. Only the appsink is
+// mandatory: the others are used when the pipeline provides them.
 func (v *Viewer) registerElements() error {
-	v.appSink = nil
-
-	var err error
-	_, err = v.pipeline.GetElementByName(streamer.InputElementName)
-	if err != nil {
-		log.Printf("Warning: Failed to find "+streamer.InputElementName+" element: %v", err)
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
+		return streamer.ErrNoPipeline
 	}
 
-	_, err = v.pipeline.GetElementByName(streamer.VideoRateElementName)
-	if err != nil {
-		log.Printf("Warning: Failed to find "+streamer.VideoRateElementName+" element: %v", err)
+	for _, name := range []string{
+		streamer.InputElementName,
+		streamer.DecodeElementName,
+		streamer.VideoRateElementName,
+		streamer.ImageEncoderElementName,
+		streamer.VideoBalanceElementName,
+		streamer.VolumeElementName,
+	} {
+		element, err := pipeline.GetByName(name)
+		if err != nil {
+			log.Printf("could not find element %q: %v", name, err)
+
+			continue
+		}
+		element.Close()
 	}
 
-	_, err = v.pipeline.GetElementByName(streamer.ImageEncoderElementName)
-	if err != nil {
-		log.Printf("Warning: Failed to find "+streamer.ImageEncoderElementName+" element: %v", err)
+	appSink, err := pipeline.GetByName(streamer.AppSinkElementName)
+	if err != nil || appSink == nil {
+		log.Printf("could not find element %q: %v", streamer.AppSinkElementName, err)
+
+		return fmt.Errorf("%w: %q", streamer.ErrMissingAppSink, streamer.AppSinkElementName)
 	}
 
-	_, err = v.pipeline.GetElementByName(streamer.DecodeElementName)
-	if err != nil {
-		log.Printf("Warning: Failed to find "+streamer.DecodeElementName+" element: %v", err)
-	}
-
-	appelement, err := v.pipeline.GetElementByName(streamer.AppSinkElementName)
-	if err != nil || appelement == nil {
-		fyne.LogError("Failed to find the appsink element", err)
-		return fmt.Errorf("Failed to find the mandatory %s element %w", streamer.AppSinkElementName, err)
-	}
-	v.appSink = app.SinkFromElement(appelement)
-	v.appSink.SetCallbacks(&app.SinkCallbacks{
-		EOSFunc:        v.eosFunc,
-		NewPrerollFunc: v.prerollFunc,
-		NewSampleFunc:  v.newSampleFunc,
-	})
+	v.mu.Lock()
+	v.appSink = appSink
+	v.mu.Unlock()
 
 	return nil
 }
 
-// eosFunc is called when the pipeline is at the end of the stream. This is a callback on the appsink.
-func (v *Viewer) eosFunc(appSink *app.Sink) {
-	if v.onEOS != nil {
-		v.onEOS()
-	}
-	err := v.SetState(gst.StatePaused)
-	if err != nil {
-		fyne.LogError("Failed to set pipeline to paused", err)
-	}
-	// TODO: this is a workaround to avoid a crash when the pipeline is stopped and to make it restartable.
-	time.AfterFunc(time.Millisecond*100, func() {
-		v.Seek(0)
-		time.AfterFunc(time.Millisecond*100, func() {
-			img, err := v.getCurrentFrame(v.appSink, true)
-			if err != gst.FlowOK {
-				log.Println("error getting first frame", err)
-				return
-			}
-			v.frame.Image = img
-			v.frame.Refresh()
-		})
-	})
-}
-
-// newSampleFunc is called when a new sample is available. This is a callback on the appsink.
-// The sample is a jpeg image and is decoded to the internal frameView canvas.Image.
-// It is refreshed as soon as the frame is OK.
-func (v *Viewer) newSampleFunc(appSink *app.Sink) gst.FlowReturn {
-
-	img, ret := v.getCurrentFrame(appSink, false)
-	if ret != gst.FlowOK {
-		return ret
-	}
-
-	func() { // refresh the frame in a goroutine
-		v.frame.Image = img
-		v.frame.Refresh()
-	}()
-
-	_, pos := v.pipeline.QueryPosition(gst.FormatTime)
-	if v.onNewFrame != nil {
-		// get the current time of the pipeline
-		go v.onNewFrame(time.Duration(float64(pos)))
-	}
-
-	return ret
-}
-
-func (v *Viewer) getCurrentFrame(appSink *app.Sink, latest bool) (image.Image, gst.FlowReturn) {
-	var sample *gst.Sample
-	if !latest {
-		sample = appSink.PullSample()
-	} else {
-		sample = appSink.GetLastSample()
-	}
-	if sample == nil {
-		return nil, gst.FlowEOS
-	}
-
-	buffer := sample.GetBuffer() // Get the buffer from the sample
-	if buffer == nil {
-		return nil, gst.FlowError
-	}
-	defer buffer.Unmap()
-
-	samples := buffer.Map(gst.MapRead).AsUint8Slice()
-	if samples == nil {
-		return nil, gst.FlowError
-	}
-
-	// the sample is a jpeg
-	reader := bytes.NewReader(samples)
-	img, _, err := image.Decode(reader)
-	if err != nil {
-		fyne.LogError("Failed to decode image: %w", err)
-		return nil, gst.FlowError
-	}
-
-	return img, gst.FlowOK
-}
-
-// resync the pipeline with the parent state. This seems to fix some problem
-// on leaveing paused state. But not always...
-// At this time, this function is called on SetState and Seek methods.
-func (v *Viewer) resync() {
-	// resync the pipeline
-	if v.pipeline == nil {
+// createBus starts watching the pipeline bus. Tags, errors and the end of the
+// stream are read by a goroutine: the widget never blocks on GStreamer.
+func (v *Viewer) createBus() {
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
 		return
 	}
+	bus, err := pipeline.GetBus()
+	if err != nil {
+		fyne.LogError("failed to get the pipeline bus", err)
+
+		return
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	v.mu.Lock()
+	v.watchStop = stop
+	v.watchDone = done
+	v.mu.Unlock()
+
 	go func() {
-		elements, _ := v.pipeline.GetElements()
-		for _, e := range elements {
-			done := e.SyncStateWithParent()
-			if !done {
-				log.Printf("Warning: Failed to sync state with parent for element %s", e.GetName())
-			}
-		}
+		defer close(done)
+		v.watchBus(bus, stop)
 	}()
 }
 
-// SetState sets the state of the pipeline. It is a blocking call with a timeout of 50ms. This is a workaround
-// because the pipeline.SetState can block forever if the pipeline is not in a good state.
-func (v *Viewer) setState(state gst.State) error {
+// watchBus reads the pipeline bus until the pipeline is released.
+func (v *Viewer) watchBus(bus *gst.Bus, stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
 
-	if v.pipeline == nil {
-		return fmt.Errorf("No pipeline")
+		message, err := bus.TimedPopFiltered(busTimeout, gst.MessageError|gst.MessageEOS|gst.MessageTag)
+		if err != nil {
+			select {
+			case <-stop:
+			default:
+				fyne.LogError("failed to read the pipeline bus", err)
+			}
+
+			return
+		}
+		if message == nil {
+			continue
+		}
+
+		v.handleBusMessage(message)
+		message.Close()
+	}
+}
+
+func (v *Viewer) handleBusMessage(message *gst.Message) {
+	switch message.Type() {
+	case gst.MessageError:
+		fyne.LogError("the pipeline reported an error", message.ParseError())
+	case gst.MessageEOS:
+		v.handleEOS()
+	case gst.MessageTag:
+		title, ok, err := message.ParseTag("title")
+		if err != nil {
+			fyne.LogError("failed to read the stream tags", err)
+
+			return
+		}
+		if ok {
+			v.notifyTitle(title)
+		}
+	}
+}
+
+// handleEOS pauses the stream on its last frame and rewinds it, so that Play
+// starts over. The pump has already stopped by the time this runs.
+func (v *Viewer) handleEOS() {
+	v.notifyEOS()
+
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
+		return
+	}
+	if err := v.setState(gst.StatePaused); err != nil {
+		log.Printf("failed to pause the pipeline at the end of the stream: %v", err)
+	}
+	// A live stream cannot be rewound: that is not an error, the next Play just
+	// continues where it is.
+	if err := pipeline.SeekSimple(gst.FormatTime, gst.SeekFlagFlush, 0); err != nil {
+		log.Printf("failed to rewind the pipeline: %v", err)
+	}
+}
+
+// setState moves the pipeline to the requested state and waits for it, with a
+// timeout. GStreamer changes state asynchronously: returning as soon as the
+// request was accepted makes the widget lie about its own state.
+func (v *Viewer) setState(state gst.State) error {
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
+		return streamer.ErrNoPipeline
 	}
 
-	// change the state
-	err := v.pipeline.SetState(state)
-	if err != nil {
-		fyne.LogError("Failed to set state", err)
+	if err := pipeline.SetState(state); err != nil {
 		return err
 	}
 
-	// wait for the state to be set
-	done := make(chan error)
-	go func(done chan error) {
-		var err error
-		defer func() {
-			done <- err
-		}()
-		for {
-			select {
-			case <-time.Tick(1000 * time.Millisecond):
-				err = fmt.Errorf("timeout waiting for state %s", state)
-				return
-			case <-time.After(1 * time.Millisecond):
-				current_state := v.pipeline.GetCurrentState()
-				if current_state == state {
-					return
-				}
-			}
-		}
-	}(done)
+	_, change, err := pipeline.GetState(stateTimeout)
+	if err != nil {
+		return err
+	}
+	if change == gst.StateChangeFailure {
+		return fmt.Errorf("the pipeline cannot reach the %s state", stateName(state))
+	}
 
-	return <-done
+	return nil
+}
+
+func stateName(state gst.State) string {
+	switch state {
+	case gst.StateNull:
+		return "null"
+	case gst.StateReady:
+		return "ready"
+	case gst.StatePaused:
+		return "paused"
+	case gst.StatePlaying:
+		return "playing"
+	default:
+		return "unknown"
+	}
+}
+
+// startPump starts the goroutine that turns appsink samples into frames, unless
+// one is already running.
+func (v *Viewer) startPump() {
+	v.mu.Lock()
+	pipeline, appSink := v.pipeline, v.appSink
+	if v.pumpRunning || pipeline == nil || appSink == nil {
+		v.mu.Unlock()
+
+		return
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	v.pumpStop = stop
+	v.pumpDone = done
+	v.pumpRunning = true
+	v.mu.Unlock()
+
+	go func() {
+		defer func() {
+			v.mu.Lock()
+			if v.pumpStop == stop {
+				v.pumpStop = nil
+				v.pumpDone = nil
+				v.pumpRunning = false
+			}
+			v.mu.Unlock()
+			close(done)
+		}()
+		v.pump(pipeline, appSink, stop)
+	}()
+}
+
+// haltPump stops the frame pump and returns a channel closed once it has really
+// stopped. A pump blocked in PullSample only returns once the pipeline leaves
+// PLAYING, so the caller must change the state before waiting on it.
+func (v *Viewer) haltPump() <-chan struct{} {
+	v.mu.Lock()
+	stop, done := v.pumpStop, v.pumpDone
+	v.pumpStop, v.pumpDone = nil, nil
+	v.pumpRunning = false
+	v.mu.Unlock()
+
+	if stop != nil {
+		close(stop)
+	}
+
+	return done
+}
+
+// haltWatch stops the bus watcher and returns a channel closed once it has
+// really stopped.
+func (v *Viewer) haltWatch() <-chan struct{} {
+	v.mu.Lock()
+	stop, done := v.watchStop, v.watchDone
+	v.watchStop, v.watchDone = nil, nil
+	v.mu.Unlock()
+
+	if stop != nil {
+		close(stop)
+	}
+
+	return done
+}
+
+// pump pulls the samples out of the appsink and displays them. It is the only
+// goroutine reading the sink, and it stops on the first nil sample: the stream
+// ended or the pipeline left PLAYING.
+func (v *Viewer) pump(pipeline, appSink *gst.Element, stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+
+		sample, err := appSink.PullSample()
+		if err != nil {
+			select {
+			case <-stop:
+			default:
+				fyne.LogError("failed to pull a sample from the appsink", err)
+			}
+
+			return
+		}
+		if sample == nil {
+			return
+		}
+
+		frame := sample.Bytes()
+		sample.Close()
+
+		if !v.displayFrame(frame) {
+			continue
+		}
+		if position, err := pipeline.QueryPosition(gst.FormatTime); err == nil {
+			v.notifyNewFrame(time.Duration(position))
+		}
+	}
+}
+
+// displayFrame decodes an encoded frame and puts it in the canvas image. It
+// reports whether the frame could be displayed.
+func (v *Viewer) displayFrame(frame []byte) bool {
+	img, _, err := image.Decode(bytes.NewReader(frame))
+	if err != nil {
+		fyne.LogError("failed to decode a video frame", err)
+
+		return false
+	}
+
+	bounds := img.Bounds()
+	first := v.setVideoSize(bounds.Dx(), bounds.Dy())
+
+	// The canvas belongs to the UI: a Fyne widget is updated on the main
+	// goroutine, never from the one pulling the samples.
+	runOnUI(func() {
+		v.frame.Image = img
+		v.frame.Refresh()
+	})
+
+	if first {
+		v.readDuration()
+		v.notifyPreRoll()
+	}
+
+	return true
+}
+
+// runOnUI runs fn on the Fyne main goroutine. Tests and headless programs have
+// no application at all, in which case there is no other goroutine to defer to.
+func runOnUI(fn func()) {
+	if fyne.CurrentApp() == nil {
+		fn()
+
+		return
+	}
+	fyne.Do(fn)
+}
+
+// readDuration caches the duration of the stream. It is only available once the
+// pipeline has prerolled, which is why it is read with the first frame.
+func (v *Viewer) readDuration() {
+	pipeline := v.pipelineHandle()
+	if pipeline == nil {
+		return
+	}
+	duration, err := pipeline.QueryDuration(gst.FormatTime)
+	if err != nil {
+		return
+	}
+
+	v.mu.Lock()
+	v.duration = time.Duration(duration)
+	v.mu.Unlock()
+}
+
+func (v *Viewer) setVideoSize(width, height int) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	changed := v.width != width || v.height != height
+	v.width, v.height = width, height
+
+	return changed
+}
+
+func (v *Viewer) notifyNewFrame(position time.Duration) {
+	v.mu.Lock()
+	observer, callback := v.frameObserver, v.onNewFrame
+	v.mu.Unlock()
+
+	if observer != nil {
+		observer(position)
+	}
+	if callback != nil {
+		callback(position)
+	}
+}
+
+func (v *Viewer) notifyPreRoll() {
+	v.mu.Lock()
+	callback := v.onPreRoll
+	v.mu.Unlock()
+
+	if callback != nil {
+		callback()
+	}
+}
+
+func (v *Viewer) notifyPaused() {
+	v.mu.Lock()
+	callback := v.onPaused
+	v.mu.Unlock()
+
+	if callback != nil {
+		callback()
+	}
+}
+
+func (v *Viewer) notifyEOS() {
+	v.mu.Lock()
+	callback := v.onEOS
+	v.mu.Unlock()
+
+	if callback != nil {
+		callback()
+	}
+}
+
+func (v *Viewer) notifyTitle(title string) {
+	v.mu.Lock()
+	callback := v.onTitle
+	v.mu.Unlock()
+
+	if callback != nil {
+		callback(title)
+	}
 }
 
 func (v *Viewer) setCurrentWindowFinder(w fyne.CanvasObject) {
@@ -250,25 +506,27 @@ func (v *Viewer) setCurrentWindowFinder(w fyne.CanvasObject) {
 	}
 }
 
-// fullscreenOff sets the video widget to windowed mode.
+// fullscreenOff closes the fullscreen window and lets the handler registered in
+// fullscreenOn show the original window again.
 func (v *Viewer) fullscreenOff() {
-	if v.fullscreenWindow == nil {
-		fyne.LogError("Could not find fullscreen window", nil)
+	window := v.fullscreenWindow
+	if window == nil {
+		fyne.LogError("could not find the fullscreen window", nil)
+
 		return
 	}
-	v.fullscreenWindow.Close()
-	if v.currentWindow == nil {
-		fyne.LogError("Could not find current window", nil)
-		return
-	}
+	v.fullscreenWindow = nil
+	window.Close()
 }
 
-// fullscreenOn sets the video widget to fullscreen.
+// fullscreenOn shows the video widget in a dedicated fullscreen window, with the
+// original window hidden underneath.
 func (v *Viewer) fullscreenOn() {
 	if v.currentWindow == nil {
 		v.currentWindow = v.currentWindowFinder()
 		if v.currentWindow == nil {
-			fyne.LogError("Could not find current window", nil)
+			fyne.LogError("could not find current window", nil)
+
 			return
 		}
 	}
@@ -276,43 +534,29 @@ func (v *Viewer) fullscreenOn() {
 	fsWindow := fyne.CurrentApp().NewWindow("")
 	v.fullscreenWindow = fsWindow
 
-	// ESC or F key to exit fullscreen
+	// ESC or F leaves fullscreen, as in most players.
 	fsWindow.Canvas().SetOnTypedKey(func(k *fyne.KeyEvent) {
 		if k.Name == fyne.KeyEscape || k.Name == fyne.KeyF {
 			v.fullscreenOff()
 		}
 	})
 
-	// set the content of the fullscreen window to the video widget
 	if v.originalViewerWidget == nil {
 		v.originalViewerWidget = v
 	}
 
-	// make a black rectangle to fill the background
-	background := canvas.NewRectangle(color.Black)
+	fsWindow.SetContent(container.NewStack(
+		canvas.NewRectangle(color.Black),
+		v.originalViewerWidget,
+	))
 
-	// and set the content of the fullscreen window to the video widget + black background
-	fsWindow.SetContent(
-		container.NewStack(
-			background,
-			v.originalViewerWidget,
-		),
-	)
-
-	// on close, we show the app window and refresh the content
 	fsWindow.SetOnClosed(func() {
+		v.fullscreenWindow = nil
 		v.currentWindow.Show()
 		v.currentWindow.Content().Refresh()
-		// BUG: this is a workaround to force the cursor to go back to the right position. It make a little flicker, but it works...
-		if pos, err := v.CurrentPosition(); err == nil {
-			v.Seek(pos)
-		}
 	})
 
-	// hide the current window and show the fullscreen window
 	v.currentWindow.Hide()
-
-	// make the new window fullscreen, unpadded and show it
 	fsWindow.SetFullScreen(true)
 	fsWindow.SetPadded(false)
 	fsWindow.Show()
