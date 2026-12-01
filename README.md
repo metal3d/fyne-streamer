@@ -179,16 +179,9 @@ func main() {
 
 ## Development
 
-The player primitives of `gst-purego` (position, duration, seek, properties) are
-not published yet, so `go.mod` carries a temporary `replace` directive pointing
-to a sibling checkout:
-
-```
-replace gitlab.com/metal3d/gst-purego => ../../gst-purego
-```
-
-Once the version that contains them is tagged (v0.2.0), the `replace` goes away
-and the module requires that version.
+The GStreamer binding is [gst-purego](https://gitlab.com/metal3d/gst-purego)
+v0.2.0 or later, which is the release that brings the player primitives this
+widget needs (state, position, duration, seek, properties).
 
 Run the tests and the race detector with:
 

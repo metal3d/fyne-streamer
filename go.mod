@@ -5,7 +5,7 @@ go 1.25.0
 require (
 	fyne.io/fyne/v2 v2.8.3
 	github.com/stretchr/testify v1.11.1
-	gitlab.com/metal3d/gst-purego v0.1.1
+	gitlab.com/metal3d/gst-purego v0.2.0
 )
 
 require (
@@ -44,8 +44,3 @@ require (
 	golang.org/x/text v0.22.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-// The player primitives (state, position, seek, properties) are not in a
-// published gst-purego release yet. Remove this line once the version they land
-// in is tagged.
-replace gitlab.com/metal3d/gst-purego => ../../gst-purego

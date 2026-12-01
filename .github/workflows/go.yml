@@ -19,12 +19,6 @@ jobs:
       with:
         go-version: '1.25'
 
-    # The player primitives are not published yet: go.mod has a temporary
-    # replace directive pointing at this sibling checkout, so the gst-purego
-    # repository has to be pushed before this workflow can pass.
-    - name: Checkout gst-purego
-      run: git clone --depth 1 https://gitlab.com/metal3d/gst-purego.git ../../gst-purego
-
     # Fyne needs the GL and X11 headers. GStreamer only needs its runtime
     # libraries and plugins: gst-purego loads them at run time, there is no cgo
     # compilation of GStreamer anymore.
