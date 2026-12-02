@@ -13,7 +13,7 @@ import (
 	"fyne.io/fyne/v2/widget"
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/metal3d/fyne-streamer/internal/utils"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 var _ fyne.Widget = (*Viewer)(nil)

@@ -11,7 +11,7 @@ import (
 	"fyne.io/fyne/v2/test"
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/stretchr/testify/assert"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 func TestCreateAViewer(t *testing.T) {
