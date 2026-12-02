@@ -6,7 +6,7 @@ import (
 
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/metal3d/fyne-streamer/internal/utils"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 // SetPipelineFromString creates a pipeline from a string. The string is a GStreamer pipeline description

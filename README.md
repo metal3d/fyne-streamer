@@ -14,7 +14,7 @@ For the moment, Fyne-Streamer doesn't provide an Audio widget (but it will soon)
 ## Installation
 
 Fyne-Streamer talks to GStreamer through
-[gst-purego](https://gitlab.com/metal3d/gst-purego), which opens the libraries at
+[gst-purego](https://metal3d.org/purego/gst), which opens the libraries at
 run time. **No GStreamer development files are needed**: no headers, no
 `.pc` files, no `gstreamer-devel` package. The runtime has to be installed, and
 the binding reports a missing library through `gst.Available()` instead of
@@ -243,7 +243,7 @@ func main() {
 
 ## Development
 
-The GStreamer binding is [gst-purego](https://gitlab.com/metal3d/gst-purego)
+The GStreamer binding is [gst-purego](https://metal3d.org/purego/gst)
 v0.2.2 or later, which is the release that brings the player primitives this
 widget needs (state, position, duration, seek, properties).
 

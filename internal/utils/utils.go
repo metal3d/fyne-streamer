@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	"fyne.io/fyne/v2"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 var initOnce sync.Once

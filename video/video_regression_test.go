@@ -10,7 +10,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/stretchr/testify/assert"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 const (

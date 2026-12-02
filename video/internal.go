@@ -16,7 +16,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	streamer "github.com/metal3d/fyne-streamer"
 	"github.com/metal3d/fyne-streamer/internal/utils"
-	"gitlab.com/metal3d/gst-purego"
+	"metal3d.org/purego/gst"
 )
 
 const (

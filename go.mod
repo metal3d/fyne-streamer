@@ -5,7 +5,6 @@ go 1.25.0
 require (
 	fyne.io/fyne/v2 v2.8.3
 	github.com/stretchr/testify v1.11.1
-	gitlab.com/metal3d/gst-purego v0.2.2
 )
 
 require (
@@ -43,4 +42,5 @@ require (
 	golang.org/x/sys v0.30.0 // indirect
 	golang.org/x/text v0.22.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
+	metal3d.org/purego/gst v0.3.0
 )
