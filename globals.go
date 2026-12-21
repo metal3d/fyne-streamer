@@ -32,6 +32,10 @@ const (
 	// VideoBalanceElementName is the name of the videobalance element. It can be used to
 	// controle the brightness, contrast, hue and saturation of the video.
 	VideoBalanceElementName ElementName = "fyne-videobalance"
+
+	// OutputElementName is the name of the sink element of a recording pipeline.
+	// It lets a custom recorder pipeline drive the filesink that receives the file.
+	OutputElementName ElementName = "fyne-output"
 )
 
 // TimeFormat is the format used to display the time in the video widget.
@@ -47,6 +51,7 @@ var ElementMap = map[string]ElementName{
 	"AppSinkElementName":      AppSinkElementName,
 	"VolumeElementName":       VolumeElementName,
 	"VideoBalanceElementName": VideoBalanceElementName,
+	"OutputElementName":       OutputElementName,
 }
 
 // ElementName is the name of a GStreamer element. It's a string (alias).

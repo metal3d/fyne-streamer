@@ -9,7 +9,8 @@ Fyne-Streamer offers you a number of widgets that will enable you to display vid
 
 Fyne-Streamer uses Gstreamer, a cross-platform, high-performance and easy-to-use framework. It offers a large variety of filters, effects, decoders and encoders.
 
-For the moment, Fyne-Streamer doesn't provide an Audio widget (but it will soon), although the video widget plays video sound correctly.
+Fyne-Streamer also provides an audio controller and a microphone recorder in the
+`audio` package, on top of the same GStreamer runtime.
 
 ## Installation
 
@@ -240,6 +241,38 @@ func main() {
 ```
 
 ![Video Test](./misc/videotest.png)
+
+## Audio
+
+The `audio` package drives audio-only pipelines without a video sink:
+
+```go
+player := audio.NewPlayer()
+player.SetOnError(func(err error) {
+	dialog.ShowError(err, win)
+})
+err := player.Open(storage.NewFileURI("/path/to/track.ogg"))
+err = player.Play()
+// Pause(), Seek(d), SetVolume(v), Mute() / ToggleMute(), Clear()
+```
+
+`audio.Recorder` captures the default audio source to an Ogg/Opus file. The
+default pipeline is Opus mono at 48 kHz, the format Matrix voice messages use:
+
+```go
+recorder := audio.NewRecorder()
+err := recorder.Start("/tmp/message.ogg")
+// ... later
+err = recorder.Stop() // sends EOS so the muxer writes the last page
+
+// To cancel a recording:
+_ = recorder.Clear()
+```
+
+Both types release the GStreamer pipeline with `Clear`; the recorder also has
+`SetPipelineFromString` for custom capture pipelines. The template receives the
+usual `ElementMap` names plus `OutputLocation` (quoted for GStreamer) and
+`OutputElementName` (the filesink name).
 
 ## Development
 
