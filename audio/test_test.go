@@ -27,14 +27,26 @@ func writeTestOgg(t *testing.T) string {
 	recorder := NewRecorder()
 	t.Cleanup(func() { _ = recorder.Clear() })
 	assert.Nil(t, recorder.SetPipelineFromString(`
-    audiotestsrc num-buffers=20 wave=sine !
+    audiotestsrc num-buffers=100 wave=sine !
     audioconvert !
     audioresample !
     audio/x-raw,rate=48000,channels=1 !
     opusenc !
     oggmux !
     filesink name={{ .OutputElementName }} location={{ .OutputLocation }}`))
+	eos := make(chan struct{}, 1)
+	recorder.SetOnEOS(func() {
+		select {
+		case eos <- struct{}{}:
+		default:
+		}
+	})
 	assert.Nil(t, recorder.Start(path))
+	select {
+	case <-eos:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the test recording did not reach the end of its stream")
+	}
 	assert.Nil(t, recorder.Stop())
 
 	info, err := os.Stat(path)
@@ -55,7 +67,7 @@ func audioFilePipeline(path string) string {
     audioconvert !
     audioresample !
     volume name={{ .VolumeElementName }} !
-    fakesink sync=false`
+    fakesink sync=true`
 }
 
 func TestPlayerOpenRejectsUnknownScheme(t *testing.T) {
