@@ -15,6 +15,11 @@ import (
 	"metal3d.org/purego/gst"
 )
 
+var _ utils.MediaControl = (*Player)(nil)
+var _ utils.MediaDuration = (*Player)(nil)
+var _ utils.MediaOpener = (*Player)(nil)
+var _ utils.MediaSeeker = (*Player)(nil)
+
 // Player plays an audio file or an HTTP(S) stream with GStreamer.
 //
 // It has no video sink and no appsink: the pipeline ends on the system audio
