@@ -100,10 +100,14 @@ H.264 and MPEG-4 decoders used by most videos. A stream that fails with
 "missing a plug-in" names the element in the GStreamer error: install the
 package that ships it.
 
-Android, iOS...
+Android uses a single `libgstreamer_android.so` built with the NDK and
+packaged in the APK: GStreamer's official Android release only ships static
+archives, not shared libraries to download at runtime. See
+[docs/android.md](./docs/android.md) for the build script, the plugin
+profiles, the APK packaging step and the HTTPS/CA certificate setup.
 
-> **At this time, although Gstreamer is compatible with Android and iOS, we can't provide documentation on how to compile your applications with Fyne-Streamer - but as soon as we have the solution, it will be presented here.**
->
+iOS and macOS mobile packaging are not documented yet.
+
 > If you're comfortable with Android or iOS development, you're welcome to provide us a solution!
 
 ## Demo
@@ -146,6 +150,11 @@ player.SetOnError(func(err error) {
 	dialog.ShowError(err, win)
 })
 ```
+
+`streamer.GStreamerAvailable()` reports whether the runtime could be loaded,
+and pipeline creation returns `streamer.ErrGStreamerMissing` when it could not.
+An application can check the runtime before creating a widget and show an
+installation hint instead.
 
 The callbacks run on the Fyne main goroutine, so they can update the interface
 directly; they must not block.

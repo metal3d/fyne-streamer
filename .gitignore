@@ -20,4 +20,7 @@
 # Go workspace file
 go.work
 
+# Local build output (including scripts/build-android-gstreamer.sh)
+/build/
+
 .vscode/

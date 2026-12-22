@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"fyne.io/fyne/v2"
+	streamer "github.com/metal3d/fyne-streamer"
 	"metal3d.org/purego/gst"
 )
 
@@ -39,6 +40,9 @@ func GetWindowForElement(o fyne.CanvasObject) fyne.Window {
 // comments removed.
 func NewPipelineFromString(pipeline string) (*gst.Element, error) {
 	GstreamerInit()
+	if !gst.Available() {
+		return nil, streamer.ErrGStreamerMissing
+	}
 
 	return gst.ParseLaunch(RemoveComments(pipeline))
 }

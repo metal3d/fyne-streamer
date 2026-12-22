@@ -64,4 +64,5 @@ var (
 	ErrSeekFailed         = fmt.Errorf("seek failed")
 	ErrNoDuration         = fmt.Errorf("couldn't get duration")
 	ErrMissingAppSink     = fmt.Errorf("the pipeline has no appsink")
+	ErrGStreamerMissing   = fmt.Errorf("GStreamer runtime is not available")
 )
