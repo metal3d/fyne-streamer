@@ -5,7 +5,8 @@ name: Go
 
 on:
   pull_request:
-    branches: [ "develop" ]
+  push:
+    branches: [ "main" ]
 
 jobs:
 
