@@ -22,6 +22,10 @@
 #   --icon FILE             application icon (default: <app-dir>/Icon.png if present)
 #   --tags TAGS             Go build tags, comma separated
 #   --gradle PATH           Gradle executable (default: $GRADLE or gradle in PATH)
+#   --release               build and sign a release APK instead of debug;
+#                           requires ANDROID_KEYSTORE_FILE (PKCS12/JKS path),
+#                           ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+#                           ANDROID_KEY_PASSWORD in the environment
 #   --keep                  keep the generated Gradle project (default: keep it)
 #
 # Requirements: Go, Android SDK, Android NDK (ANDROID_HOME and ANDROID_NDK_HOME),
@@ -47,6 +51,7 @@ OUT_DIR=
 ICON=
 TAGS=
 GRADLE=${GRADLE:-}
+BUILD_TYPE=debug
 KEEP=yes
 
 while [ $# -gt 0 ]; do
@@ -65,9 +70,10 @@ while [ $# -gt 0 ]; do
 	--icon) ICON=$2; shift 2 ;;
 	--tags) TAGS=$2; shift 2 ;;
 	--gradle) GRADLE=$2; shift 2 ;;
+	--release) BUILD_TYPE=release; shift ;;
 	--keep) KEEP=yes; shift ;;
 	-h|--help)
-		sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*)
@@ -148,6 +154,21 @@ fi
 if [ -z "${JAVA_HOME:-}" ] && ! command -v javac >/dev/null 2>&1; then
 	echo "a JDK 17+ is required; set JAVA_HOME to a JDK (not a JRE)" >&2
 	exit 2
+fi
+if [ "$BUILD_TYPE" = release ]; then
+	if [ -z "${ANDROID_KEYSTORE_FILE:-}" ] || [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+		echo "ANDROID_KEYSTORE_FILE must point to the release keystore" >&2
+		exit 2
+	fi
+	ANDROID_KEYSTORE_FILE=$(CDPATH= cd -- "$(dirname -- "$ANDROID_KEYSTORE_FILE")" && pwd)/$(basename -- "$ANDROID_KEYSTORE_FILE")
+	export ANDROID_KEYSTORE_FILE
+	for var in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+		eval "value=\${$var:-}"
+		if [ -z "$value" ]; then
+			echo "$var must be set for a release build" >&2
+			exit 2
+		fi
+	done
 fi
 
 # Build or locate GStreamer libraries.
@@ -263,16 +284,22 @@ rm -f "${GO_LIB%.so}.h"
 
 cp "$GSTREAMER_LIBS"/*.so "$PROJECT_DIR/app/src/main/jniLibs/$ABI/"
 
-echo "running Gradle..."
-"$GRADLE" -p "$PROJECT_DIR" assembleDebug --console=plain --no-daemon
+echo "running Gradle ($BUILD_TYPE)..."
+if [ "$BUILD_TYPE" = release ]; then
+	GRADLE_TASK=assembleRelease
+	APK=$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk
+else
+	GRADLE_TASK=assembleDebug
+	APK=$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk
+fi
+"$GRADLE" -p "$PROJECT_DIR" "$GRADLE_TASK" --console=plain --no-daemon
 
-APK=$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk
 if [ ! -f "$APK" ]; then
 	echo "Gradle did not produce $APK" >&2
 	exit 2
 fi
 mkdir -p "$OUT_DIR"
-OUT_APK=$OUT_DIR/$LIB_NAME-debug.apk
+OUT_APK=$OUT_DIR/$LIB_NAME-$BUILD_TYPE.apk
 cp "$APK" "$OUT_APK"
 
 if [ "$KEEP" != yes ]; then

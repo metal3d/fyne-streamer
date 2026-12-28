@@ -137,7 +137,8 @@ builder (`scripts/build-android-app.sh`) that:
    `go build -buildmode=c-shared` and the NDK toolchain;
 3. copies `libgstreamer_android.so` and `libc++_shared.so` (building them with
    `build-android-gstreamer.sh` if needed) into `jniLibs/<abi>/`;
-4. generates the Gradle project and runs `gradle assembleDebug`.
+4. generates the Gradle project and runs `gradle assembleDebug`, or
+   `gradle assembleRelease` with signing when `--release` is passed.
 
 ```sh
 export ANDROID_HOME=/path/to/android-sdk
@@ -156,6 +157,27 @@ export JAVA_HOME=/path/to/jdk-21
 The generated project lives in `<app-dir>/build/android-gradle` and the debug
 APK in `<app-dir>/build/android/<libname>-debug.apk`. When `FyneApp.toml` is
 present, its `ID`, `Name`, `Version` and `Build` values are used as defaults.
+
+For a signed release APK, export the keystore path and credentials and pass
+`--release`:
+
+```sh
+export ANDROID_KEYSTORE_FILE=/path/to/release.p12
+export ANDROID_KEYSTORE_PASSWORD='...'
+export ANDROID_KEY_ALIAS=myapp
+export ANDROID_KEY_PASSWORD='...'
+
+./scripts/build-android-app.sh \
+    --app-dir /path/to/your/app \
+    --arch arm64 \
+    --profile video \
+    --gradle /path/to/gradle \
+    --release
+```
+
+The signed APK is copied to `<app-dir>/build/android/<libname>-release.apk`.
+The script fails early when a release build misses the keystore path, alias or
+passwords.
 
 ### The Gradle project
 
@@ -200,6 +222,25 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
+        if (!releaseStoreFile.isNullOrEmpty()) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -218,11 +259,14 @@ CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-a
 go build -buildmode=c-shared -o libApp.so .
 ```
 
-For a release build, add the usual Gradle `signingConfigs` and `buildTypes`
-configuration to `app/build.gradle.kts`, then run `gradle bundleRelease` (or
-`assembleRelease`) in the generated project. The GStreamer libraries and the
-Go library are already in `src/main/jniLibs/<abi>/`, so they are included in
-the AAB without any post-processing step.
+The release build type is already configured. The Gradle project reads the
+signing settings from the `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` environment variables, so
+`--release` runs `assembleRelease` with a signed APK. For an Android App
+Bundle, run `gradle bundleRelease` in the generated project with the same
+variables set. The GStreamer libraries and the Go library are already in
+`src/main/jniLibs/<abi>/`, so they are included in the AAB without any
+post-processing step.
 
 ## Runtime behaviour
 
