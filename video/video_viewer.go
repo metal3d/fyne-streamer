@@ -325,6 +325,9 @@ func (v *Viewer) Play() error {
 
 // Seek the position to "pos" Nanoseconds. Set the playing stream to this time position.
 // If the element or the pipeline cannot be seekable, the operation is cancelled.
+// A position in the very last frame is clamped: a flushing seek to the exact
+// end flushes the decoder and reaches EOS without producing a frame, which
+// makes GStreamer report "No valid frames decoded before end of stream".
 func (v *Viewer) Seek(pos time.Duration) error {
 	v.opMu.Lock()
 	defer v.opMu.Unlock()
@@ -336,6 +339,9 @@ func (v *Viewer) Seek(pos time.Duration) error {
 	if pos < 0 {
 		pos = 0
 	}
+	if duration := v.durationForSeek(pipeline); duration > 0 {
+		pos = clampSeekPosition(pos, duration)
+	}
 
 	// A flushing seek drops what is already queued: without it, the frames of
 	// the old position would still be displayed for a moment.
@@ -345,6 +351,47 @@ func (v *Viewer) Seek(pos time.Duration) error {
 	}
 
 	return nil
+}
+
+const seekEndMargin = 100 * time.Millisecond
+
+// clampSeekPosition keeps a target out of the last frame of the stream.
+func clampSeekPosition(pos, duration time.Duration) time.Duration {
+	if pos < 0 {
+		return 0
+	}
+	if duration <= 0 {
+		return pos
+	}
+	limit := duration - seekEndMargin
+	if limit < 0 {
+		limit = 0
+	}
+	if pos > limit {
+		return limit
+	}
+	return pos
+}
+
+// durationForSeek returns the cached duration, or queries it once. Seek already
+// holds opMu.
+func (v *Viewer) durationForSeek(pipeline *gst.Element) time.Duration {
+	v.mu.Lock()
+	duration := v.duration
+	v.mu.Unlock()
+	if duration > 0 {
+		return duration
+	}
+
+	value, err := pipeline.QueryDuration(gst.FormatTime)
+	if err != nil || value <= 0 {
+		return 0
+	}
+	duration = time.Duration(value)
+	v.mu.Lock()
+	v.duration = duration
+	v.mu.Unlock()
+	return duration
 }
 
 // SetBrightness sets the brightness of the video.

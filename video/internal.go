@@ -64,6 +64,7 @@ func (v *Viewer) reset() {
 	// the pipeline is unreffed. The pump, itself, only returns once the pipeline
 	// leaves PLAYING.
 	watchDone := v.haltWatch()
+	watchStopped := waitFor(watchDone)
 	pumpDone := v.haltPump()
 
 	v.mu.Lock()
@@ -86,7 +87,7 @@ func (v *Viewer) reset() {
 	// Releasing the pipeline while a goroutine still reads from it would be a
 	// use after free. If one does not stop, leak the pipeline instead of
 	// crashing: the warning says which one.
-	if !waitFor(pumpDone) || !waitFor(watchDone) {
+	if !watchStopped || !waitFor(pumpDone) {
 		log.Println("warning: a GStreamer goroutine is still running; the pipeline is not released")
 
 		return
@@ -192,6 +193,12 @@ func (v *Viewer) watchBus(bus *gst.Bus, stop <-chan struct{}) {
 		}
 		if message == nil {
 			continue
+		}
+		select {
+		case <-stop:
+			message.Close()
+			return
+		default:
 		}
 
 		v.handleBusMessage(message)
